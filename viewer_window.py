@@ -1,0 +1,879 @@
+"""
+メインウィンドウ
+ツールバー・メニュー・サイドパネル・PDFビュー統合
+"""
+
+import os
+from PyQt6.QtWidgets import (
+    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+    QScrollArea, QToolBar, QStatusBar, QLabel,
+    QFileDialog, QMessageBox, QSplitter, QSpinBox,
+    QComboBox, QSlider, QDockWidget, QFrame,
+    QSizePolicy, QToolButton, QButtonGroup, QPushButton,
+    QColorDialog, QInputDialog, QApplication
+)
+from PyQt6.QtCore import Qt, QSize, QTimer, pyqtSignal
+from PyQt6.QtGui import (
+    QAction, QKeySequence, QIcon, QColor, QPixmap,
+    QPainter, QFont, QActionGroup
+)
+
+from pdf_document import PDFDocument
+from annotations import AnnotationStore, Annotation
+from page_widget import PageCanvas, ToolMode
+from thumbnail_panel import ThumbnailPanel
+from annotation_panel import AnnotationPanel
+from capture import CaptureDialog
+
+
+class ColorButton(QPushButton):
+    """カラーピッカー付きボタン"""
+    color_changed = pyqtSignal(QColor)
+
+    def __init__(self, color: QColor = QColor("#FFD700"), parent=None):
+        super().__init__(parent)
+        self._color = color
+        self.setFixedSize(28, 28)
+        self.setToolTip("描画色を選択")
+        self._update_icon()
+        self.clicked.connect(self._pick_color)
+
+    def _update_icon(self):
+        pix = QPixmap(20, 20)
+        pix.fill(self._color)
+        painter = QPainter(pix)
+        painter.setPen(QColor(100, 100, 100))
+        painter.drawRect(0, 0, 19, 19)
+        painter.end()
+        self.setIcon(QIcon(pix))
+        self.setIconSize(QSize(20, 20))
+
+    def _pick_color(self):
+        color = QColorDialog.getColor(self._color, self, "描画色を選択")
+        if color.isValid():
+            self._color = color
+            self._update_icon()
+            self.color_changed.emit(color)
+
+    @property
+    def color(self):
+        return self._color
+
+    def set_color(self, color: QColor):
+        self._color = color
+        self._update_icon()
+
+
+class PDFViewerWindow(QMainWindow):
+    """メインウィンドウ"""
+
+    def __init__(self):
+        super().__init__()
+        self.doc = PDFDocument()
+        self.annot_store = AnnotationStore()
+        self.current_page = 0
+        self.zoom_level = 1.0
+        self._zoom_fit_width = False
+
+        self.setWindowTitle("Mac PDF Viewer")
+        self.setMinimumSize(900, 700)
+        self.resize(1200, 850)
+
+        self._setup_ui()
+        self._setup_menu()
+        self._setup_toolbar()
+        self._setup_statusbar()
+        self._setup_shortcuts()
+
+    # ─── UI構築 ──────────────────────────────────────────────────────
+
+    def _setup_ui(self):
+        central = QWidget()
+        self.setCentralWidget(central)
+        main_layout = QHBoxLayout(central)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(0)
+
+        # スプリッター（サムネイル | PDF | アノテーション）
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.setHandleWidth(2)
+        self.splitter.setStyleSheet("QSplitter::handle { background: #ddd; }")
+
+        # ── 左：サムネイルパネル ──
+        self.thumbnail_panel = ThumbnailPanel()
+        self.thumbnail_panel.page_selected.connect(self.go_to_page)
+        self.splitter.addWidget(self.thumbnail_panel)
+
+        # ── 中央：PDFスクロールエリア ──
+        self.scroll_area = QScrollArea()
+        self.scroll_area.setWidgetResizable(False)
+        self.scroll_area.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.scroll_area.setStyleSheet("""
+            QScrollArea {
+                background: #525659;
+                border: none;
+            }
+            QScrollBar:vertical {
+                background: #3a3a3a;
+                width: 12px;
+                border-radius: 6px;
+            }
+            QScrollBar::handle:vertical {
+                background: #888;
+                border-radius: 6px;
+                min-height: 30px;
+            }
+            QScrollBar::handle:vertical:hover { background: #aaa; }
+            QScrollBar:horizontal {
+                background: #3a3a3a;
+                height: 12px;
+                border-radius: 6px;
+            }
+            QScrollBar::handle:horizontal {
+                background: #888;
+                border-radius: 6px;
+                min-width: 30px;
+            }
+        """)
+
+        # キャンバスコンテナ（影付き）
+        self.canvas_container = QWidget()
+        self.canvas_container.setStyleSheet("background: #525659;")
+        container_layout = QVBoxLayout(self.canvas_container)
+        container_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        container_layout.setContentsMargins(20, 20, 20, 20)
+
+        self.canvas = PageCanvas()
+        self.canvas.annot_store = self.annot_store
+        self.canvas.annotation_added.connect(self._on_annotation_added)
+        self.canvas.annotation_deleted.connect(self._on_annotation_deleted)
+        self.canvas.annotation_selected.connect(self._on_annotation_selected)
+        self.canvas.setStyleSheet("""
+            PageCanvas {
+                background: white;
+                border: 1px solid #333;
+                box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+            }
+        """)
+
+        container_layout.addWidget(self.canvas, 0, Qt.AlignmentFlag.AlignCenter)
+        self.scroll_area.setWidget(self.canvas_container)
+        self.splitter.addWidget(self.scroll_area)
+
+        # ── 右：アノテーションパネル ──
+        self.annot_panel = AnnotationPanel()
+        self.annot_panel.jump_to_page.connect(self.go_to_page)
+        self.annot_panel.annotation_focus.connect(self._on_annotation_focus)
+        self.annot_panel.annotation_deleted.connect(self._on_annotation_deleted_from_panel)
+        self.splitter.addWidget(self.annot_panel)
+
+        self.splitter.setSizes([140, 860, 200])
+        main_layout.addWidget(self.splitter)
+
+        # 空の状態表示
+        self.empty_label = QLabel("PDFファイルを開いてください\n\nFile → 開く  または  ⌘O")
+        self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_label.setStyleSheet("""
+            QLabel {
+                color: #aaa;
+                font-size: 18px;
+                background: #525659;
+            }
+        """)
+        self.canvas_container.layout().addWidget(self.empty_label)
+        self.canvas.setVisible(False)
+
+    def _setup_menu(self):
+        menubar = self.menuBar()
+        menubar.setStyleSheet("""
+            QMenuBar {
+                background: #f5f5f7;
+                color: #333;
+                font-size: 13px;
+            }
+            QMenuBar::item:selected { background: #007AFF; color: white; }
+            QMenu { background: white; color: #333; border: 1px solid #ccc; }
+            QMenu::item:selected { background: #007AFF; color: white; }
+            QMenu::separator { height: 1px; background: #eee; margin: 4px 0; }
+        """)
+
+        # ─ File ─
+        file_menu = menubar.addMenu("ファイル(&F)")
+        open_action = QAction("開く(&O)...", self)
+        open_action.setShortcut(QKeySequence.StandardKey.Open)
+        open_action.triggered.connect(self.open_pdf_dialog)
+        file_menu.addAction(open_action)
+
+        file_menu.addSeparator()
+
+        save_annot_action = QAction("注釈を保存(&S)", self)
+        save_annot_action.setShortcut(QKeySequence.StandardKey.Save)
+        save_annot_action.triggered.connect(self.save_annotations)
+        file_menu.addAction(save_annot_action)
+
+        export_annot_action = QAction("注釈をエクスポート...", self)
+        export_annot_action.triggered.connect(self.export_annotations)
+        file_menu.addAction(export_annot_action)
+
+        file_menu.addSeparator()
+
+        capture_action = QAction("ページキャプチャ(&C)...", self)
+        capture_action.setShortcut("Ctrl+Shift+S")
+        capture_action.triggered.connect(self.open_capture_dialog)
+        file_menu.addAction(capture_action)
+
+        file_menu.addSeparator()
+
+        close_action = QAction("閉じる", self)
+        close_action.triggered.connect(self.close_pdf)
+        file_menu.addAction(close_action)
+
+        quit_action = QAction("終了(&Q)", self)
+        quit_action.setShortcut(QKeySequence.StandardKey.Quit)
+        quit_action.triggered.connect(self.close)
+        file_menu.addAction(quit_action)
+
+        # ─ View ─
+        view_menu = menubar.addMenu("表示(&V)")
+
+        zoom_in_action = QAction("拡大(&+)", self)
+        zoom_in_action.setShortcut(QKeySequence.StandardKey.ZoomIn)
+        zoom_in_action.triggered.connect(self.zoom_in)
+        view_menu.addAction(zoom_in_action)
+
+        zoom_out_action = QAction("縮小(&-)", self)
+        zoom_out_action.setShortcut(QKeySequence.StandardKey.ZoomOut)
+        zoom_out_action.triggered.connect(self.zoom_out)
+        view_menu.addAction(zoom_out_action)
+
+        fit_width_action = QAction("幅に合わせる(&W)", self)
+        fit_width_action.setShortcut("Ctrl+W")
+        fit_width_action.triggered.connect(self.zoom_fit_width)
+        view_menu.addAction(fit_width_action)
+
+        fit_page_action = QAction("ページ全体を表示(&P)", self)
+        fit_page_action.setShortcut("Ctrl+Shift+W")
+        fit_page_action.triggered.connect(self.zoom_fit_page)
+        view_menu.addAction(fit_page_action)
+
+        view_menu.addSeparator()
+
+        thumb_action = QAction("サムネイルパネル", self)
+        thumb_action.setCheckable(True)
+        thumb_action.setChecked(True)
+        thumb_action.triggered.connect(
+            lambda checked: self.thumbnail_panel.setVisible(checked)
+        )
+        view_menu.addAction(thumb_action)
+
+        annot_panel_action = QAction("コメントパネル", self)
+        annot_panel_action.setCheckable(True)
+        annot_panel_action.setChecked(True)
+        annot_panel_action.triggered.connect(
+            lambda checked: self.annot_panel.setVisible(checked)
+        )
+        view_menu.addAction(annot_panel_action)
+
+        # ─ Navigate ─
+        nav_menu = menubar.addMenu("移動(&N)")
+
+        prev_action = QAction("前のページ", self)
+        prev_action.setShortcut(QKeySequence.StandardKey.MoveToPreviousPage)
+        prev_action.triggered.connect(self.prev_page)
+        nav_menu.addAction(prev_action)
+
+        next_action = QAction("次のページ", self)
+        next_action.setShortcut(QKeySequence.StandardKey.MoveToNextPage)
+        next_action.triggered.connect(self.next_page)
+        nav_menu.addAction(next_action)
+
+        first_action = QAction("最初のページ", self)
+        first_action.setShortcut("Ctrl+Home")
+        first_action.triggered.connect(lambda: self.go_to_page(0))
+        nav_menu.addAction(first_action)
+
+        last_action = QAction("最後のページ", self)
+        last_action.setShortcut("Ctrl+End")
+        last_action.triggered.connect(lambda: self.go_to_page(self.doc.page_count - 1))
+        nav_menu.addAction(last_action)
+
+        # ─ Tools ─
+        tools_menu = menubar.addMenu("ツール(&T)")
+
+        select_action = QAction("選択ツール", self)
+        select_action.setShortcut("Escape")
+        select_action.triggered.connect(lambda: self._set_tool(ToolMode.SELECT))
+        tools_menu.addAction(select_action)
+
+        tools_menu.addSeparator()
+
+        note_action = QAction("テキスト注釈", self)
+        note_action.setShortcut("N")
+        note_action.triggered.connect(lambda: self._set_tool(ToolMode.TEXT_NOTE))
+        tools_menu.addAction(note_action)
+
+        highlight_action = QAction("ハイライト", self)
+        highlight_action.setShortcut("H")
+        highlight_action.triggered.connect(lambda: self._set_tool(ToolMode.HIGHLIGHT))
+        tools_menu.addAction(highlight_action)
+
+        freehand_action = QAction("手書き", self)
+        freehand_action.setShortcut("F")
+        freehand_action.triggered.connect(lambda: self._set_tool(ToolMode.FREEHAND))
+        tools_menu.addAction(freehand_action)
+
+        rect_action = QAction("矩形", self)
+        rect_action.setShortcut("R")
+        rect_action.triggered.connect(lambda: self._set_tool(ToolMode.RECTANGLE))
+        tools_menu.addAction(rect_action)
+
+        arrow_action = QAction("矢印", self)
+        arrow_action.setShortcut("A")
+        arrow_action.triggered.connect(lambda: self._set_tool(ToolMode.ARROW))
+        tools_menu.addAction(arrow_action)
+
+        textbox_action = QAction("テキストボックス", self)
+        textbox_action.setShortcut("T")
+        textbox_action.triggered.connect(lambda: self._set_tool(ToolMode.TEXT_BOX))
+        tools_menu.addAction(textbox_action)
+
+        stamp_action = QAction("スタンプ", self)
+        stamp_action.setShortcut("S")
+        stamp_action.triggered.connect(lambda: self._set_tool(ToolMode.STAMP))
+        tools_menu.addAction(stamp_action)
+
+        # ─ Help ─
+        help_menu = menubar.addMenu("ヘルプ(&?)")
+        about_action = QAction("Mac PDF Viewer について", self)
+        about_action.triggered.connect(self._show_about)
+        help_menu.addAction(about_action)
+
+        shortcut_action = QAction("キーボードショートカット", self)
+        shortcut_action.triggered.connect(self._show_shortcuts)
+        help_menu.addAction(shortcut_action)
+
+    def _setup_toolbar(self):
+        self.toolbar = QToolBar("メインツールバー")
+        self.toolbar.setIconSize(QSize(20, 20))
+        self.toolbar.setMovable(False)
+        self.toolbar.setStyleSheet("""
+            QToolBar {
+                background: #f0f0f2;
+                border-bottom: 1px solid #ccc;
+                spacing: 4px;
+                padding: 4px 8px;
+            }
+            QToolButton {
+                background: transparent;
+                border: 1px solid transparent;
+                border-radius: 5px;
+                padding: 4px 6px;
+                font-size: 13px;
+                color: #333;
+                min-width: 28px;
+                min-height: 28px;
+            }
+            QToolButton:hover {
+                background: #e0e0e5;
+                border-color: #ccc;
+            }
+            QToolButton:checked {
+                background: #007AFF;
+                color: white;
+                border-color: #0066DD;
+            }
+            QToolButton:pressed {
+                background: #d0d0d5;
+            }
+        """)
+        self.addToolBar(self.toolbar)
+
+        def make_btn(text, tooltip, shortcut=None):
+            btn = QToolButton()
+            btn.setText(text)
+            btn.setToolTip(tooltip + (f" ({shortcut})" if shortcut else ""))
+            btn.setCheckable(False)
+            return btn
+
+        # ── ファイル操作 ──
+        open_btn = make_btn("📂", "PDFを開く (⌘O)")
+        open_btn.clicked.connect(self.open_pdf_dialog)
+        self.toolbar.addWidget(open_btn)
+
+        self.toolbar.addSeparator()
+
+        # ── ページナビゲーション ──
+        prev_btn = make_btn("◀", "前のページ (←)")
+        prev_btn.clicked.connect(self.prev_page)
+        self.toolbar.addWidget(prev_btn)
+
+        self.page_spin = QSpinBox()
+        self.page_spin.setMinimum(1)
+        self.page_spin.setMaximum(1)
+        self.page_spin.setFixedWidth(55)
+        self.page_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.page_spin.setStyleSheet("""
+            QSpinBox {
+                border: 1px solid #ccc;
+                border-radius: 4px;
+                padding: 2px 4px;
+                font-size: 12px;
+                background: white;
+            }
+            QSpinBox::up-button, QSpinBox::down-button { width: 0; }
+        """)
+        self.page_spin.valueChanged.connect(lambda v: self.go_to_page(v - 1))
+        self.toolbar.addWidget(self.page_spin)
+
+        self.page_total_label = QLabel(" / 0")
+        self.page_total_label.setStyleSheet("font-size: 12px; color: #555; padding: 0 4px;")
+        self.toolbar.addWidget(self.page_total_label)
+
+        next_btn = make_btn("▶", "次のページ (→)")
+        next_btn.clicked.connect(self.next_page)
+        self.toolbar.addWidget(next_btn)
+
+        self.toolbar.addSeparator()
+
+        # ── ズーム ──
+        zoom_out_btn = make_btn("🔍−", "縮小 (⌘-)")
+        zoom_out_btn.clicked.connect(self.zoom_out)
+        self.toolbar.addWidget(zoom_out_btn)
+
+        self.zoom_combo = QComboBox()
+        self.zoom_combo.setFixedWidth(80)
+        self.zoom_combo.setEditable(True)
+        zoom_levels = ["50%", "75%", "100%", "125%", "150%", "200%", "幅に合わせる", "全体表示"]
+        self.zoom_combo.addItems(zoom_levels)
+        self.zoom_combo.setCurrentText("100%")
+        self.zoom_combo.setStyleSheet("""
+            QComboBox {
+                border: 1px solid #ccc;
+                border-radius: 4px;
+                padding: 2px 4px;
+                font-size: 12px;
+                background: white;
+            }
+        """)
+        self.zoom_combo.currentTextChanged.connect(self._on_zoom_combo_changed)
+        self.toolbar.addWidget(self.zoom_combo)
+
+        zoom_in_btn = make_btn("🔍+", "拡大 (⌘+)")
+        zoom_in_btn.clicked.connect(self.zoom_in)
+        self.toolbar.addWidget(zoom_in_btn)
+
+        self.toolbar.addSeparator()
+
+        # ── 注釈ツール ──
+        self.tool_buttons = {}
+        self.tool_btn_group = QButtonGroup(self)
+        self.tool_btn_group.setExclusive(True)
+
+        tools = [
+            (ToolMode.SELECT,    "↖",  "選択ツール (Esc)"),
+            (ToolMode.TEXT_NOTE, "✎",  "テキスト注釈 (N)"),
+            (ToolMode.HIGHLIGHT, "▬",  "ハイライト (H)"),
+            (ToolMode.UNDERLINE, "U̲",  "下線 (U)"),
+            (ToolMode.FREEHAND,  "✏",  "手書き (F)"),
+            (ToolMode.RECTANGLE, "▭",  "矩形 (R)"),
+            (ToolMode.ELLIPSE,   "○",  "楕円 (E)"),
+            (ToolMode.ARROW,     "→",  "矢印 (A)"),
+            (ToolMode.TEXT_BOX,  "T",  "テキストボックス (T)"),
+            (ToolMode.STAMP,     "⬡",  "スタンプ (S)"),
+        ]
+
+        for mode, icon, tooltip in tools:
+            btn = QToolButton()
+            btn.setText(icon)
+            btn.setToolTip(tooltip)
+            btn.setCheckable(True)
+            btn.setFixedSize(32, 32)
+            btn.clicked.connect(lambda checked, m=mode: self._set_tool(m))
+            self.tool_buttons[mode] = btn
+            self.tool_btn_group.addButton(btn)
+            self.toolbar.addWidget(btn)
+
+        self.tool_buttons[ToolMode.SELECT].setChecked(True)
+
+        self.toolbar.addSeparator()
+
+        # ── 描画色・線幅 ──
+        self.color_btn = ColorButton(QColor("#FFD700"))
+        self.color_btn.color_changed.connect(self._on_color_changed)
+        self.toolbar.addWidget(self.color_btn)
+
+        lw_label = QLabel(" 線幅:")
+        lw_label.setStyleSheet("font-size: 11px; color: #555;")
+        self.toolbar.addWidget(lw_label)
+
+        self.line_width_combo = QComboBox()
+        self.line_width_combo.addItems(["1", "2", "3", "4", "6", "8"])
+        self.line_width_combo.setCurrentText("2")
+        self.line_width_combo.setFixedWidth(50)
+        self.line_width_combo.setStyleSheet("""
+            QComboBox {
+                border: 1px solid #ccc;
+                border-radius: 4px;
+                padding: 2px 4px;
+                font-size: 12px;
+                background: white;
+            }
+        """)
+        self.line_width_combo.currentTextChanged.connect(self._on_line_width_changed)
+        self.toolbar.addWidget(self.line_width_combo)
+
+        self.toolbar.addSeparator()
+
+        # ── キャプチャ ──
+        capture_btn = make_btn("📷", "ページキャプチャ (Ctrl+Shift+S)")
+        capture_btn.clicked.connect(self.open_capture_dialog)
+        self.toolbar.addWidget(capture_btn)
+
+    def _setup_statusbar(self):
+        self.statusbar = QStatusBar()
+        self.statusbar.setStyleSheet("""
+            QStatusBar {
+                background: #f0f0f2;
+                border-top: 1px solid #ccc;
+                font-size: 11px;
+                color: #555;
+            }
+        """)
+        self.setStatusBar(self.statusbar)
+
+        self.status_file_label = QLabel("ファイルを開いていません")
+        self.statusbar.addWidget(self.status_file_label, 1)
+
+        self.status_page_label = QLabel("")
+        self.statusbar.addPermanentWidget(self.status_page_label)
+
+        self.status_zoom_label = QLabel("")
+        self.statusbar.addPermanentWidget(self.status_zoom_label)
+
+        self.status_tool_label = QLabel("ツール: 選択")
+        self.statusbar.addPermanentWidget(self.status_tool_label)
+
+    def _setup_shortcuts(self):
+        from PyQt6.QtGui import QShortcut
+        QShortcut(QKeySequence("Left"), self, self.prev_page)
+        QShortcut(QKeySequence("Right"), self, self.next_page)
+        QShortcut(QKeySequence("Up"), self, self.prev_page)
+        QShortcut(QKeySequence("Down"), self, self.next_page)
+        QShortcut(QKeySequence("Escape"), self, lambda: self._set_tool(ToolMode.SELECT))
+        QShortcut(QKeySequence("N"), self, lambda: self._set_tool(ToolMode.TEXT_NOTE))
+        QShortcut(QKeySequence("H"), self, lambda: self._set_tool(ToolMode.HIGHLIGHT))
+        QShortcut(QKeySequence("F"), self, lambda: self._set_tool(ToolMode.FREEHAND))
+        QShortcut(QKeySequence("R"), self, lambda: self._set_tool(ToolMode.RECTANGLE))
+        QShortcut(QKeySequence("E"), self, lambda: self._set_tool(ToolMode.ELLIPSE))
+        QShortcut(QKeySequence("A"), self, lambda: self._set_tool(ToolMode.ARROW))
+        QShortcut(QKeySequence("T"), self, lambda: self._set_tool(ToolMode.TEXT_BOX))
+        QShortcut(QKeySequence("S"), self, lambda: self._set_tool(ToolMode.STAMP))
+
+    # ─── PDF操作 ─────────────────────────────────────────────────────
+
+    def open_pdf_dialog(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "PDFファイルを開く", os.path.expanduser("~"),
+            "PDFファイル (*.pdf);;すべてのファイル (*)"
+        )
+        if path:
+            self.open_pdf(path)
+
+    def open_pdf(self, path: str):
+        if not self.doc.open(path):
+            QMessageBox.critical(self, "エラー", f"PDFを開けませんでした:\n{path}")
+            return
+
+        self.annot_store.set_pdf(path)
+        self.current_page = 0
+        self.zoom_level = 1.0
+
+        # サムネイル読み込み
+        self.thumbnail_panel.load_thumbnails(self.doc)
+
+        # ページ表示
+        self.canvas.setVisible(True)
+        self.empty_label.setVisible(False)
+        self.page_spin.setMaximum(self.doc.page_count)
+        self.page_total_label.setText(f" / {self.doc.page_count}")
+
+        # アノテーションパネル更新
+        self.annot_panel.refresh(self.annot_store)
+
+        self._render_page()
+        self._update_status()
+
+        # タイトル更新
+        filename = os.path.basename(path)
+        self.setWindowTitle(f"Mac PDF Viewer — {filename}")
+
+    def close_pdf(self):
+        self.doc.close()
+        self.annot_store.clear()
+        self.canvas.setVisible(False)
+        self.empty_label.setVisible(True)
+        self.thumbnail_panel.clear()
+        self.annot_panel.clear()
+        self.canvas.set_pixmap(QPixmap(), 0, 1.0)
+        self.canvas.set_annotations([])
+        self.page_spin.setMaximum(1)
+        self.page_total_label.setText(" / 0")
+        self.setWindowTitle("Mac PDF Viewer")
+        self._update_status()
+
+    def _render_page(self):
+        if not self.doc.is_open:
+            return
+        pixmap = self.doc.get_page_pixmap(self.current_page, zoom=self.zoom_level, dpi=150)
+        self.canvas.set_pixmap(pixmap, self.current_page, self.zoom_level)
+        annotations = self.annot_store.get_page_annotations(self.current_page)
+        self.canvas.set_annotations(annotations)
+        self.canvas.annot_store = self.annot_store
+
+        # スクロールエリアのサイズ更新
+        self.canvas_container.adjustSize()
+
+        # ページスピン更新
+        self.page_spin.blockSignals(True)
+        self.page_spin.setValue(self.current_page + 1)
+        self.page_spin.blockSignals(False)
+
+        self.thumbnail_panel.set_current_page(self.current_page)
+        self._update_status()
+
+    # ─── ページナビゲーション ─────────────────────────────────────────
+
+    def go_to_page(self, page_num: int):
+        if not self.doc.is_open:
+            return
+        page_num = max(0, min(page_num, self.doc.page_count - 1))
+        if page_num != self.current_page:
+            self.current_page = page_num
+            self._render_page()
+
+    def prev_page(self):
+        self.go_to_page(self.current_page - 1)
+
+    def next_page(self):
+        self.go_to_page(self.current_page + 1)
+
+    # ─── ズーム ──────────────────────────────────────────────────────
+
+    def zoom_in(self):
+        levels = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0]
+        for lv in levels:
+            if lv > self.zoom_level + 0.01:
+                self._set_zoom(lv)
+                return
+
+    def zoom_out(self):
+        levels = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0]
+        for lv in reversed(levels):
+            if lv < self.zoom_level - 0.01:
+                self._set_zoom(lv)
+                return
+
+    def zoom_fit_width(self):
+        if not self.doc.is_open:
+            return
+        w, h = self.doc.get_page_size(self.current_page)
+        available_w = self.scroll_area.viewport().width() - 48
+        zoom = available_w / (w * 150 / 72)
+        self._set_zoom(max(0.1, zoom))
+
+    def zoom_fit_page(self):
+        if not self.doc.is_open:
+            return
+        w, h = self.doc.get_page_size(self.current_page)
+        available_w = self.scroll_area.viewport().width() - 48
+        available_h = self.scroll_area.viewport().height() - 48
+        zoom_w = available_w / (w * 150 / 72)
+        zoom_h = available_h / (h * 150 / 72)
+        self._set_zoom(max(0.1, min(zoom_w, zoom_h)))
+
+    def _set_zoom(self, zoom: float):
+        self.zoom_level = zoom
+        self.doc.invalidate_cache()
+        self._render_page()
+        pct = int(zoom * 100)
+        self.zoom_combo.blockSignals(True)
+        self.zoom_combo.setCurrentText(f"{pct}%")
+        self.zoom_combo.blockSignals(False)
+        self._update_status()
+
+    def _on_zoom_combo_changed(self, text: str):
+        if text == "幅に合わせる":
+            self.zoom_fit_width()
+            return
+        if text == "全体表示":
+            self.zoom_fit_page()
+            return
+        text = text.replace("%", "").strip()
+        try:
+            pct = float(text)
+            self._set_zoom(pct / 100.0)
+        except ValueError:
+            pass
+
+    def wheelEvent(self, event):
+        """Ctrl+ホイールでズーム"""
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            delta = event.angleDelta().y()
+            if delta > 0:
+                self.zoom_in()
+            else:
+                self.zoom_out()
+            event.accept()
+        else:
+            super().wheelEvent(event)
+
+    # ─── ツール ──────────────────────────────────────────────────────
+
+    def _set_tool(self, mode: str):
+        self.canvas.set_tool(mode)
+        self.canvas.current_color = self.color_btn.color
+        if mode in self.tool_buttons:
+            self.tool_buttons[mode].setChecked(True)
+
+        tool_names = {
+            ToolMode.SELECT:    "選択",
+            ToolMode.TEXT_NOTE: "テキスト注釈",
+            ToolMode.HIGHLIGHT: "ハイライト",
+            ToolMode.UNDERLINE: "下線",
+            ToolMode.FREEHAND:  "手書き",
+            ToolMode.RECTANGLE: "矩形",
+            ToolMode.ELLIPSE:   "楕円",
+            ToolMode.ARROW:     "矢印",
+            ToolMode.TEXT_BOX:  "テキストボックス",
+            ToolMode.STAMP:     "スタンプ",
+        }
+        self.status_tool_label.setText(f"ツール: {tool_names.get(mode, mode)}")
+
+    def _on_color_changed(self, color: QColor):
+        self.canvas.current_color = color
+
+    def _on_line_width_changed(self, text: str):
+        try:
+            self.canvas.current_line_width = int(text)
+        except ValueError:
+            pass
+
+    # ─── アノテーションイベント ───────────────────────────────────────
+
+    def _on_annotation_added(self, annot: Annotation):
+        self.annot_panel.refresh(self.annot_store)
+        self.statusbar.showMessage(f"注釈を追加しました", 2000)
+
+    def _on_annotation_deleted(self, annot_id: str):
+        self.annot_panel.refresh(self.annot_store)
+
+    def _on_annotation_selected(self, annot):
+        if annot:
+            self.statusbar.showMessage(
+                f"注釈選択: {annot.type}  ページ {annot.page + 1}", 2000
+            )
+
+    def _on_annotation_focus(self, annot: Annotation):
+        """アノテーションパネルからフォーカス"""
+        self.go_to_page(annot.page)
+        self.canvas._selected_annot = annot
+        self.canvas.update()
+
+    def _on_annotation_deleted_from_panel(self, annot_id: str):
+        """パネルから削除された場合、キャンバスも更新"""
+        annotations = self.annot_store.get_page_annotations(self.current_page)
+        self.canvas.set_annotations(annotations)
+        if self.canvas._selected_annot and self.canvas._selected_annot.id == annot_id:
+            self.canvas._selected_annot = None
+        self.canvas.update()
+
+    # ─── 保存・エクスポート ───────────────────────────────────────────
+
+    def save_annotations(self):
+        if not self.doc.is_open:
+            return
+        self.annot_store._auto_save()
+        self.statusbar.showMessage("注釈を保存しました", 2000)
+
+    def export_annotations(self):
+        if not self.doc.is_open:
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "注釈をエクスポート",
+            os.path.splitext(self.doc.file_path)[0] + "_annotations.json",
+            "JSONファイル (*.json)"
+        )
+        if path:
+            self.annot_store.save(path)
+            self.statusbar.showMessage(f"注釈をエクスポートしました: {path}", 3000)
+
+    # ─── キャプチャ ──────────────────────────────────────────────────
+
+    def open_capture_dialog(self):
+        if not self.doc.is_open:
+            QMessageBox.information(self, "情報", "PDFを開いてからキャプチャしてください。")
+            return
+        dialog = CaptureDialog(
+            self.doc, self.annot_store, self.current_page, self
+        )
+        dialog.exec()
+
+    # ─── ステータス更新 ───────────────────────────────────────────────
+
+    def _update_status(self):
+        if self.doc.is_open:
+            filename = os.path.basename(self.doc.file_path)
+            self.status_file_label.setText(filename)
+            self.status_page_label.setText(
+                f"ページ: {self.current_page + 1} / {self.doc.page_count}"
+            )
+            self.status_zoom_label.setText(f"  ズーム: {int(self.zoom_level * 100)}%  ")
+        else:
+            self.status_file_label.setText("ファイルを開いていません")
+            self.status_page_label.setText("")
+            self.status_zoom_label.setText("")
+
+    # ─── ヘルプ ──────────────────────────────────────────────────────
+
+    def _show_about(self):
+        QMessageBox.about(
+            self, "Mac PDF Viewer について",
+            "<h2>Mac PDF Viewer</h2>"
+            "<p>バージョン 1.0.0</p>"
+            "<p>軽量・高機能なMac用PDFビュワー</p>"
+            "<p>PDF-XChange Viewer風のコメント追加・ページキャプチャ機能を搭載</p>"
+            "<hr>"
+            "<p>使用ライブラリ: PyQt6, PyMuPDF</p>"
+        )
+
+    def _show_shortcuts(self):
+        shortcuts = """
+<h3>キーボードショートカット</h3>
+<table>
+<tr><td><b>⌘O</b></td><td>PDFを開く</td></tr>
+<tr><td><b>⌘S</b></td><td>注釈を保存</td></tr>
+<tr><td><b>Ctrl+Shift+S</b></td><td>ページキャプチャ</td></tr>
+<tr><td><b>←/→ または ↑/↓</b></td><td>前/次のページ</td></tr>
+<tr><td><b>⌘+ / ⌘-</b></td><td>拡大/縮小</td></tr>
+<tr><td><b>Ctrl+ホイール</b></td><td>ズーム</td></tr>
+<tr><td><b>Esc</b></td><td>選択ツール</td></tr>
+<tr><td><b>N</b></td><td>テキスト注釈</td></tr>
+<tr><td><b>H</b></td><td>ハイライト</td></tr>
+<tr><td><b>F</b></td><td>手書き</td></tr>
+<tr><td><b>R</b></td><td>矩形</td></tr>
+<tr><td><b>E</b></td><td>楕円</td></tr>
+<tr><td><b>A</b></td><td>矢印</td></tr>
+<tr><td><b>T</b></td><td>テキストボックス</td></tr>
+<tr><td><b>S</b></td><td>スタンプ</td></tr>
+<tr><td><b>Delete/Backspace</b></td><td>選択注釈を削除</td></tr>
+</table>
+"""
+        msg = QMessageBox(self)
+        msg.setWindowTitle("キーボードショートカット")
+        msg.setText(shortcuts)
+        msg.exec()
+
+    def closeEvent(self, event):
+        if self.doc.is_open:
+            self.save_annotations()
+        event.accept()

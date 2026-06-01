@@ -1,0 +1,591 @@
+"""
+PDFページ表示ウィジェット
+アノテーションの描画・編集インタラクションを担当
+"""
+
+import math
+from PyQt6.QtWidgets import (
+    QWidget, QScrollArea, QVBoxLayout, QLabel,
+    QInputDialog, QColorDialog, QMenu, QApplication
+)
+from PyQt6.QtCore import (
+    Qt, QPoint, QRect, QRectF, QPointF, pyqtSignal, QSize
+)
+from PyQt6.QtGui import (
+    QPainter, QPen, QBrush, QColor, QPixmap, QFont,
+    QPainterPath, QCursor, QPolygonF
+)
+
+from annotations import Annotation, AnnotationType, AnnotationStore
+
+
+class ToolMode(object):
+    SELECT = "select"
+    TEXT_NOTE = "text_note"
+    HIGHLIGHT = "highlight"
+    UNDERLINE = "underline"
+    FREEHAND = "freehand"
+    RECTANGLE = "rectangle"
+    ELLIPSE = "ellipse"
+    ARROW = "arrow"
+    TEXT_BOX = "text_box"
+    STAMP = "stamp"
+
+
+class PageCanvas(QWidget):
+    """PDFページとアノテーションを描画するキャンバス"""
+
+    annotation_added = pyqtSignal(object)
+    annotation_selected = pyqtSignal(object)
+    annotation_deleted = pyqtSignal(str)
+    request_repaint = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.pixmap = QPixmap()
+        self.annotations = []
+        self.tool_mode = ToolMode.SELECT
+        self.current_color = QColor("#FFD700")
+        self.current_line_width = 2
+        self.current_font_size = 12
+        self.zoom = 1.0
+        self.page_num = 0
+        self.annot_store: AnnotationStore = None
+
+        # 描画状態
+        self._drawing = False
+        self._start_pos = QPointF()
+        self._current_pos = QPointF()
+        self._freehand_points = []
+        self._selected_annot: Annotation = None
+        self._drag_offset = QPointF()
+        self._resize_handle = None
+
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def set_pixmap(self, pixmap: QPixmap, page_num: int, zoom: float):
+        self.pixmap = pixmap
+        self.page_num = page_num
+        self.zoom = zoom
+        if pixmap and not pixmap.isNull():
+            self.setFixedSize(pixmap.size())
+        self.update()
+
+    def set_annotations(self, annotations):
+        self.annotations = annotations
+        self.update()
+
+    def set_tool(self, mode: str):
+        self.tool_mode = mode
+        self._selected_annot = None
+        if mode == ToolMode.SELECT:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+        elif mode in (ToolMode.FREEHAND,):
+            self.setCursor(Qt.CursorShape.CrossCursor)
+        else:
+            self.setCursor(Qt.CursorShape.CrossCursor)
+        self.update()
+
+    def _scale(self, v):
+        """ピクセル座標 → PDF座標"""
+        return v / self.zoom
+
+    def _unscale(self, v):
+        """PDF座標 → ピクセル座標"""
+        return v * self.zoom
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+
+        # PDFページ描画
+        if not self.pixmap.isNull():
+            painter.drawPixmap(0, 0, self.pixmap)
+
+        # アノテーション描画
+        for annot in self.annotations:
+            self._draw_annotation(painter, annot)
+
+        # 選択ハンドル
+        if self._selected_annot:
+            self._draw_selection_handles(painter, self._selected_annot)
+
+        # 描画中のプレビュー
+        if self._drawing:
+            self._draw_preview(painter)
+
+        painter.end()
+
+    def _draw_annotation(self, painter: QPainter, annot: Annotation):
+        color = QColor(annot.color)
+        color.setAlphaF(annot.opacity)
+        pen = QPen(color, annot.line_width)
+        painter.setPen(pen)
+
+        z = self.zoom
+        x = annot.x * z
+        y = annot.y * z
+        w = annot.width * z
+        h = annot.height * z
+
+        atype = annot.type
+
+        if atype == AnnotationType.HIGHLIGHT.value:
+            fill = QColor(annot.color)
+            fill.setAlphaF(0.35)
+            painter.fillRect(QRectF(x, y, w, h), fill)
+            painter.setPen(Qt.PenStyle.NoPen)
+
+        elif atype == AnnotationType.UNDERLINE.value:
+            pen2 = QPen(color, max(1, annot.line_width))
+            painter.setPen(pen2)
+            painter.drawLine(QPointF(x, y + h), QPointF(x + w, y + h))
+
+        elif atype == AnnotationType.RECTANGLE.value:
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(QRectF(x, y, w, h))
+
+        elif atype == AnnotationType.ELLIPSE.value:
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(QRectF(x, y, w, h))
+
+        elif atype == AnnotationType.ARROW.value:
+            self._draw_arrow(painter, QPointF(x, y), QPointF(x + w, y + h), color, annot.line_width)
+
+        elif atype == AnnotationType.FREEHAND.value:
+            if annot.points and len(annot.points) > 1:
+                path = QPainterPath()
+                pts = annot.points
+                path.moveTo(pts[0]["x"] * z, pts[0]["y"] * z)
+                for pt in pts[1:]:
+                    path.lineTo(pt["x"] * z, pt["y"] * z)
+                painter.setPen(pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawPath(path)
+
+        elif atype == AnnotationType.TEXT_NOTE.value:
+            # 付箋アイコン
+            icon_size = 24
+            fill = QColor(annot.color)
+            fill.setAlphaF(0.9)
+            painter.setBrush(QBrush(fill))
+            painter.setPen(QPen(color.darker(130), 1))
+            painter.drawRoundedRect(QRectF(x, y, icon_size, icon_size), 4, 4)
+            painter.setPen(QPen(QColor(50, 50, 50), 1))
+            painter.setFont(QFont("Arial", 10, QFont.Weight.Bold))
+            painter.drawText(QRectF(x, y, icon_size, icon_size),
+                             Qt.AlignmentFlag.AlignCenter, "✎")
+            # テキストポップアップ（ホバー時は別途）
+
+        elif atype == AnnotationType.TEXT_BOX.value:
+            fill = QColor(255, 255, 255, 220)
+            painter.setBrush(QBrush(fill))
+            painter.setPen(QPen(color, 1))
+            painter.drawRect(QRectF(x, y, w, h))
+            painter.setPen(QPen(QColor(30, 30, 30), 1))
+            font = QFont("Hiragino Sans", annot.font_size)
+            painter.setFont(font)
+            painter.drawText(QRectF(x + 4, y + 4, w - 8, h - 8),
+                             Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft |
+                             Qt.TextFlag.TextWordWrap, annot.text)
+
+        elif atype == AnnotationType.STAMP.value:
+            stamp_color = QColor(annot.color)
+            stamp_color.setAlphaF(0.85)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(stamp_color, 3))
+            painter.drawRect(QRectF(x, y, w, h))
+            font = QFont("Hiragino Sans", max(12, int(h * 0.4 / z)))
+            font.setBold(True)
+            painter.setFont(font)
+            painter.setPen(QPen(stamp_color, 2))
+            painter.drawText(QRectF(x, y, w, h),
+                             Qt.AlignmentFlag.AlignCenter, annot.text)
+
+    def _draw_arrow(self, painter, start: QPointF, end: QPointF, color: QColor, lw: int):
+        pen = QPen(color, lw)
+        painter.setPen(pen)
+        painter.drawLine(start, end)
+
+        # 矢印の先端
+        dx = end.x() - start.x()
+        dy = end.y() - start.y()
+        length = math.sqrt(dx * dx + dy * dy)
+        if length < 1:
+            return
+        ux, uy = dx / length, dy / length
+        arrow_len = max(12, lw * 4)
+        arrow_angle = 0.4
+
+        p1 = QPointF(
+            end.x() - arrow_len * (ux * math.cos(arrow_angle) - uy * math.sin(arrow_angle)),
+            end.y() - arrow_len * (uy * math.cos(arrow_angle) + ux * math.sin(arrow_angle))
+        )
+        p2 = QPointF(
+            end.x() - arrow_len * (ux * math.cos(arrow_angle) + uy * math.sin(arrow_angle)),
+            end.y() - arrow_len * (uy * math.cos(arrow_angle) - ux * math.sin(arrow_angle))
+        )
+        painter.setBrush(QBrush(color))
+        painter.drawPolygon(QPolygonF([end, p1, p2]))
+
+    def _draw_selection_handles(self, painter: QPainter, annot: Annotation):
+        z = self.zoom
+        x = annot.x * z
+        y = annot.y * z
+        w = annot.width * z
+        h = annot.height * z
+
+        pen = QPen(QColor(0, 122, 255), 1.5, Qt.PenStyle.DashLine)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRect(QRectF(x - 3, y - 3, w + 6, h + 6))
+
+        handle_size = 8
+        handles = [
+            (x - 3, y - 3), (x + w / 2 - 4, y - 3), (x + w + 3 - handle_size, y - 3),
+            (x - 3, y + h / 2 - 4), (x + w + 3 - handle_size, y + h / 2 - 4),
+            (x - 3, y + h + 3 - handle_size),
+            (x + w / 2 - 4, y + h + 3 - handle_size),
+            (x + w + 3 - handle_size, y + h + 3 - handle_size),
+        ]
+        painter.setBrush(QBrush(QColor(0, 122, 255)))
+        painter.setPen(QPen(QColor(255, 255, 255), 1))
+        for hx, hy in handles:
+            painter.drawRect(QRectF(hx, hy, handle_size, handle_size))
+
+    def _draw_preview(self, painter: QPainter):
+        color = QColor(self.current_color)
+        color.setAlphaF(0.6)
+        pen = QPen(color, self.current_line_width)
+        painter.setPen(pen)
+
+        sp = self._start_pos
+        cp = self._current_pos
+        rect = QRectF(
+            min(sp.x(), cp.x()), min(sp.y(), cp.y()),
+            abs(cp.x() - sp.x()), abs(cp.y() - sp.y())
+        )
+
+        if self.tool_mode == ToolMode.RECTANGLE:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(rect)
+        elif self.tool_mode == ToolMode.ELLIPSE:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(rect)
+        elif self.tool_mode == ToolMode.ARROW:
+            self._draw_arrow(painter, sp, cp, color, self.current_line_width)
+        elif self.tool_mode in (ToolMode.HIGHLIGHT, ToolMode.UNDERLINE, ToolMode.TEXT_BOX,
+                                ToolMode.STAMP):
+            fill = QColor(self.current_color)
+            fill.setAlphaF(0.25)
+            painter.fillRect(rect, fill)
+            painter.drawRect(rect)
+        elif self.tool_mode == ToolMode.FREEHAND:
+            if len(self._freehand_points) > 1:
+                path = QPainterPath()
+                path.moveTo(self._freehand_points[0])
+                for pt in self._freehand_points[1:]:
+                    path.lineTo(pt)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawPath(path)
+
+    # ─── マウスイベント ───────────────────────────────────────────────
+
+    def mousePressEvent(self, event):
+        pos = event.position()
+        if event.button() == Qt.MouseButton.LeftButton:
+            if self.tool_mode == ToolMode.SELECT:
+                self._handle_select_press(pos)
+            else:
+                self._drawing = True
+                self._start_pos = pos
+                self._current_pos = pos
+                self._freehand_points = [pos]
+        elif event.button() == Qt.MouseButton.RightButton:
+            self._show_context_menu(pos, event.globalPosition().toPoint())
+
+    def mouseMoveEvent(self, event):
+        pos = event.position()
+        if self.tool_mode == ToolMode.SELECT and self._selected_annot and self._drawing:
+            # ドラッグ移動
+            z = self.zoom
+            new_x = (pos.x() - self._drag_offset.x()) / z
+            new_y = (pos.y() - self._drag_offset.y()) / z
+            self._selected_annot.x = new_x
+            self._selected_annot.y = new_y
+            self.update()
+        elif self._drawing:
+            self._current_pos = pos
+            if self.tool_mode == ToolMode.FREEHAND:
+                self._freehand_points.append(pos)
+            self.update()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+
+        if self.tool_mode == ToolMode.SELECT:
+            if self._selected_annot and self._drawing:
+                # 移動確定
+                if self.annot_store:
+                    self.annot_store.update(self._selected_annot)
+            self._drawing = False
+            return
+
+        if not self._drawing:
+            return
+        self._drawing = False
+
+        pos = event.position()
+        sp = self._start_pos
+        z = self.zoom
+
+        # 最小サイズチェック
+        dx = abs(pos.x() - sp.x())
+        dy = abs(pos.y() - sp.y())
+
+        if self.tool_mode == ToolMode.TEXT_NOTE:
+            self._create_text_note(sp)
+        elif self.tool_mode == ToolMode.FREEHAND:
+            if len(self._freehand_points) > 2:
+                self._create_freehand()
+        elif self.tool_mode == ToolMode.TEXT_BOX:
+            if dx > 10 and dy > 10:
+                self._create_text_box(sp, pos)
+        elif self.tool_mode == ToolMode.STAMP:
+            if dx > 10 and dy > 10:
+                self._create_stamp(sp, pos)
+        elif dx > 5 or dy > 5:
+            self._create_shape(sp, pos)
+
+        self._freehand_points = []
+        self.update()
+
+    def mouseDoubleClickEvent(self, event):
+        pos = event.position()
+        annot = self._find_annotation_at(pos)
+        if annot:
+            self._edit_annotation(annot)
+
+    def _handle_select_press(self, pos: QPointF):
+        annot = self._find_annotation_at(pos)
+        if annot:
+            self._selected_annot = annot
+            self._drawing = True
+            z = self.zoom
+            self._drag_offset = QPointF(
+                pos.x() - annot.x * z,
+                pos.y() - annot.y * z
+            )
+            self.annotation_selected.emit(annot)
+        else:
+            self._selected_annot = None
+            self._drawing = False
+            self.annotation_selected.emit(None)
+        self.update()
+
+    def _find_annotation_at(self, pos: QPointF) -> Annotation:
+        z = self.zoom
+        for annot in reversed(self.annotations):
+            ax = annot.x * z
+            ay = annot.y * z
+            aw = annot.width * z
+            ah = annot.height * z
+            # TEXT_NOTE は小さいアイコン
+            if annot.type == AnnotationType.TEXT_NOTE.value:
+                aw = max(aw, 28)
+                ah = max(ah, 28)
+            rect = QRectF(ax - 4, ay - 4, aw + 8, ah + 8)
+            if rect.contains(pos):
+                return annot
+        return None
+
+    def _create_text_note(self, pos: QPointF):
+        text, ok = QInputDialog.getMultiLineText(
+            self, "テキスト注釈", "注釈テキストを入力してください:", ""
+        )
+        if ok and text:
+            z = self.zoom
+            annot = Annotation(
+                type=AnnotationType.TEXT_NOTE.value,
+                page=self.page_num,
+                x=pos.x() / z,
+                y=pos.y() / z,
+                width=24,
+                height=24,
+                color=self.current_color.name(),
+                opacity=0.9,
+                text=text,
+                font_size=self.current_font_size,
+                line_width=self.current_line_width,
+            )
+            self._add_annotation(annot)
+
+    def _create_freehand(self):
+        z = self.zoom
+        pts = [{"x": p.x() / z, "y": p.y() / z} for p in self._freehand_points]
+        xs = [p["x"] for p in pts]
+        ys = [p["y"] for p in pts]
+        annot = Annotation(
+            type=AnnotationType.FREEHAND.value,
+            page=self.page_num,
+            x=min(xs), y=min(ys),
+            width=max(xs) - min(xs),
+            height=max(ys) - min(ys),
+            color=self.current_color.name(),
+            opacity=0.9,
+            points=pts,
+            line_width=self.current_line_width,
+        )
+        self._add_annotation(annot)
+
+    def _create_shape(self, sp: QPointF, ep: QPointF):
+        z = self.zoom
+        x = min(sp.x(), ep.x()) / z
+        y = min(sp.y(), ep.y()) / z
+        w = abs(ep.x() - sp.x()) / z
+        h = abs(ep.y() - sp.y()) / z
+
+        type_map = {
+            ToolMode.HIGHLIGHT: AnnotationType.HIGHLIGHT.value,
+            ToolMode.UNDERLINE: AnnotationType.UNDERLINE.value,
+            ToolMode.RECTANGLE: AnnotationType.RECTANGLE.value,
+            ToolMode.ELLIPSE: AnnotationType.ELLIPSE.value,
+            ToolMode.ARROW: AnnotationType.ARROW.value,
+        }
+        atype = type_map.get(self.tool_mode, AnnotationType.RECTANGLE.value)
+
+        if self.tool_mode == ToolMode.ARROW:
+            # 矢印は始点→終点
+            x = sp.x() / z
+            y = sp.y() / z
+            w = (ep.x() - sp.x()) / z
+            h = (ep.y() - sp.y()) / z
+
+        annot = Annotation(
+            type=atype,
+            page=self.page_num,
+            x=x, y=y, width=w, height=h,
+            color=self.current_color.name(),
+            opacity=0.8,
+            line_width=self.current_line_width,
+        )
+        self._add_annotation(annot)
+
+    def _create_text_box(self, sp: QPointF, ep: QPointF):
+        text, ok = QInputDialog.getMultiLineText(
+            self, "テキストボックス", "テキストを入力してください:", ""
+        )
+        if ok and text:
+            z = self.zoom
+            annot = Annotation(
+                type=AnnotationType.TEXT_BOX.value,
+                page=self.page_num,
+                x=min(sp.x(), ep.x()) / z,
+                y=min(sp.y(), ep.y()) / z,
+                width=abs(ep.x() - sp.x()) / z,
+                height=abs(ep.y() - sp.y()) / z,
+                color=self.current_color.name(),
+                opacity=0.9,
+                text=text,
+                font_size=self.current_font_size,
+                line_width=1,
+            )
+            self._add_annotation(annot)
+
+    def _create_stamp(self, sp: QPointF, ep: QPointF):
+        stamps = ["承認", "却下", "確認済", "要修正", "重要", "Draft", "Approved", "Rejected"]
+        stamp, ok = QInputDialog.getItem(
+            self, "スタンプ", "スタンプを選択:", stamps, 0, False
+        )
+        if ok and stamp:
+            z = self.zoom
+            annot = Annotation(
+                type=AnnotationType.STAMP.value,
+                page=self.page_num,
+                x=min(sp.x(), ep.x()) / z,
+                y=min(sp.y(), ep.y()) / z,
+                width=abs(ep.x() - sp.x()) / z,
+                height=abs(ep.y() - sp.y()) / z,
+                color=self.current_color.name(),
+                opacity=0.85,
+                text=stamp,
+                font_size=self.current_font_size,
+                line_width=3,
+            )
+            self._add_annotation(annot)
+
+    def _add_annotation(self, annot: Annotation):
+        self.annotations.append(annot)
+        if self.annot_store:
+            self.annot_store.add(annot)
+        self.annotation_added.emit(annot)
+        self.update()
+
+    def _edit_annotation(self, annot: Annotation):
+        if annot.type in (AnnotationType.TEXT_NOTE.value,
+                          AnnotationType.TEXT_BOX.value,
+                          AnnotationType.STAMP.value):
+            text, ok = QInputDialog.getMultiLineText(
+                self, "テキスト編集", "テキストを編集:", annot.text
+            )
+            if ok:
+                annot.text = text
+                if self.annot_store:
+                    self.annot_store.update(annot)
+                self.update()
+
+    def _show_context_menu(self, pos: QPointF, global_pos: QPoint):
+        annot = self._find_annotation_at(pos)
+        menu = QMenu(self)
+
+        if annot:
+            self._selected_annot = annot
+            self.update()
+
+            edit_action = menu.addAction("✏️ テキスト編集")
+            color_action = menu.addAction("🎨 色を変更")
+            menu.addSeparator()
+            delete_action = menu.addAction("🗑️ 削除")
+
+            action = menu.exec(global_pos)
+            if action == edit_action:
+                self._edit_annotation(annot)
+            elif action == color_action:
+                color = QColorDialog.getColor(QColor(annot.color), self, "色を選択")
+                if color.isValid():
+                    annot.color = color.name()
+                    if self.annot_store:
+                        self.annot_store.update(annot)
+                    self.update()
+            elif action == delete_action:
+                self.annotations.remove(annot)
+                if self.annot_store:
+                    self.annot_store.delete(annot.id)
+                self._selected_annot = None
+                self.annotation_deleted.emit(annot.id)
+                self.update()
+        else:
+            paste_action = menu.addAction("ここに付箋を追加")
+            action = menu.exec(global_pos)
+            if action == paste_action:
+                self.tool_mode = ToolMode.TEXT_NOTE
+                self._create_text_note(pos)
+                self.tool_mode = ToolMode.SELECT
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Delete or event.key() == Qt.Key.Key_Backspace:
+            if self._selected_annot:
+                annot = self._selected_annot
+                if annot in self.annotations:
+                    self.annotations.remove(annot)
+                if self.annot_store:
+                    self.annot_store.delete(annot.id)
+                self._selected_annot = None
+                self.annotation_deleted.emit(annot.id)
+                self.update()
+        super().keyPressEvent(event)
