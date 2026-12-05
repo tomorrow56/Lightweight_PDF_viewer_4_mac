@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import QApplication
 from PyQt6.QtCore import Qt, QEvent, QTimer
 from PyQt6.QtGui import QIcon
 
-from viewer_window import PDFViewerWindow
+from pdfviewer.ui.viewer_window import PDFViewerWindow
 
 
 class PDFApplication(QApplication):

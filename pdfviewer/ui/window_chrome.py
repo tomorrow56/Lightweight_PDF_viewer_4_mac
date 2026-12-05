@@ -4,7 +4,7 @@ from PyQt6.QtCore import Qt, QSize, QRectF, QPointF
 from PyQt6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QToolBar, QToolButton, QWidgetAction, QStyle
 
-from page_widget import ToolMode
+from pdfviewer.ui.page_widget import ToolMode
 
 
 TOOL_LABELS = {

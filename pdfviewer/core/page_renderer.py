@@ -4,7 +4,7 @@ import fitz
 from PyQt6.QtCore import QRectF
 from PyQt6.QtGui import QImage, QPixmap
 
-from pdf_annotations import addAnnotation
+from pdfviewer.core.pdf_annotations import addAnnotation
 
 
 def toPixmap(pix):

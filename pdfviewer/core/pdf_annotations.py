@@ -4,7 +4,7 @@ import tempfile
 
 import fitz
 
-from annotations import Annotation, AnnotationType
+from pdfviewer.core.annotations import Annotation, AnnotationType
 
 
 PDF_TYPES = {

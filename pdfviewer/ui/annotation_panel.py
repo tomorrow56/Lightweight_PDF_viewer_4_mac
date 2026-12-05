@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, pyqtSignal, QSize
 from PyQt6.QtGui import QColor, QIcon, QFont
 
-from annotations import AnnotationStore, Annotation, AnnotationType
+from pdfviewer.core.annotations import AnnotationStore, Annotation, AnnotationType
 
 
 TYPE_ICONS = {

@@ -12,9 +12,9 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtPrintSupport import QPrinter, QPrintDialog
 
-from annotations import Annotation, AnnotationStore
-from page_widget import ToolMode
-from pdf_annotations import buildDocument, saveDocument
+from pdfviewer.core.annotations import Annotation, AnnotationStore
+from pdfviewer.ui.page_widget import ToolMode
+from pdfviewer.core.pdf_annotations import buildDocument, saveDocument
 
 
 def renderImage(document, pageNumber, dpi, region=None):
@@ -31,7 +31,7 @@ def renderImage(document, pageNumber, dpi, region=None):
 
 class DocumentActions:
   def setupDocumentActions(self):
-    from comment_popup import CommentPopup
+    from pdfviewer.ui.comment_popup import CommentPopup
     self.commentPopup = CommentPopup(self.scroll_area.viewport())
     self.commentPopup.textCommitted.connect(self.commitComment)
     self.scroll_area.viewport().installEventFilter(self)

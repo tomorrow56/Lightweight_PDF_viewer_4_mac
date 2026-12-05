@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QSize, QThread, pyqtSlot, QTimer
 from PyQt6.QtGui import QPixmap, QIcon, QColor
-from pdf_document import PDFDocument
+from pdfviewer.core.pdf_document import PDFDocument
 
 
 class ThumbnailPanel(QWidget):

@@ -28,7 +28,7 @@ class PDFDocument:
     def open(self, file_path: str) -> bool:
         """PDFファイルを開く"""
         try:
-            from pdf_annotations import readAnnotations
+            from pdfviewer.core.pdf_annotations import readAnnotations
             candidate = fitz.open(file_path)
             try:
                 if not candidate.is_pdf or candidate.needs_pass:
@@ -36,7 +36,7 @@ class PDFDocument:
                 if not candidate.page_count:
                     raise ValueError('ページがありません。')
                 originals = readAnnotations(candidate)
-                from page_renderer import AnnotationRenderer
+                from pdfviewer.core.page_renderer import AnnotationRenderer
                 renderer = AnnotationRenderer(candidate, originals)
             except Exception:
                 candidate.close()
@@ -113,7 +113,7 @@ class PDFDocument:
             pix = self.displayLists[page_num].get_pixmap(matrix=mat, alpha=False)
 
             # PyMuPDF pixmap → QPixmap
-            from page_renderer import toPixmap
+            from pdfviewer.core.page_renderer import toPixmap
             pixmap = toPixmap(pix)
 
             # キャッシュに保存（最大10ページ）

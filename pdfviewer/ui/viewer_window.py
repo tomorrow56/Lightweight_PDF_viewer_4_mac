@@ -18,13 +18,13 @@ from PyQt6.QtGui import (
     QPainter, QFont, QActionGroup
 )
 
-from pdf_document import PDFDocument
-from annotations import AnnotationStore, Annotation
-from page_widget import PageCanvas, ToolMode
-from thumbnail_panel import ThumbnailPanel
-from annotation_panel import AnnotationPanel
-from capture import CaptureDialog
-from document_actions import DocumentActions
+from pdfviewer.core.pdf_document import PDFDocument
+from pdfviewer.core.annotations import AnnotationStore, Annotation
+from pdfviewer.ui.page_widget import PageCanvas, ToolMode
+from pdfviewer.ui.thumbnail_panel import ThumbnailPanel
+from pdfviewer.ui.annotation_panel import AnnotationPanel
+from pdfviewer.features.capture import CaptureDialog
+from pdfviewer.features.document_actions import DocumentActions
 import math
 import fitz
 
@@ -88,7 +88,7 @@ class PDFViewerWindow(DocumentActions, QMainWindow):
         self._setup_statusbar()
         self._setup_shortcuts()
         self.setupDocumentActions()
-        from window_chrome import arrangeChrome
+        from pdfviewer.ui.window_chrome import arrangeChrome
         arrangeChrome(self)
 
     # ─── UI構築 ──────────────────────────────────────────────────────
@@ -771,7 +771,7 @@ class PDFViewerWindow(DocumentActions, QMainWindow):
     def _set_tool(self, mode: str):
         if not self.doc.is_open:
             return
-        from window_chrome import syncChromeTools
+        from pdfviewer.ui.window_chrome import syncChromeTools
         if mode in ('highlight', 'underline') and self.markupSelectedText(mode):
             syncChromeTools(self)
             return

@@ -13,12 +13,12 @@ from PyQt6.QtCore import QPointF, Qt
 from PyQt6.QtWidgets import QApplication, QMessageBox, QFileDialog
 from PyQt6.QtTest import QTest
 
-from annotations import Annotation, AnnotationStore
-from document_actions import renderImage
-from pdf_annotations import readAnnotations, saveDocument, buildDocument
-from pdf_document import PDFDocument
-from viewer_window import PDFViewerWindow
-from page_widget import ToolMode
+from pdfviewer.core.annotations import Annotation, AnnotationStore
+from pdfviewer.features.document_actions import renderImage
+from pdfviewer.core.pdf_annotations import readAnnotations, saveDocument, buildDocument
+from pdfviewer.core.pdf_document import PDFDocument
+from pdfviewer.ui.viewer_window import PDFViewerWindow
+from pdfviewer.ui.page_widget import ToolMode
 from main import PDFApplication
 
 
@@ -117,7 +117,7 @@ class PdfViewerTests(unittest.TestCase):
     with fitz.open(self.source) as doc:
       with open(self.output, 'wb') as stream:
         stream.write(b'original bytes')
-      with patch('pdf_annotations.os.replace', side_effect=OSError('denied')):
+      with patch('pdfviewer.core.pdf_annotations.os.replace', side_effect=OSError('denied')):
         with self.assertRaises(OSError):
           saveDocument(doc, [], [], self.output)
     with open(self.output, 'rb') as stream:
@@ -170,7 +170,7 @@ class PdfViewerTests(unittest.TestCase):
       window.open_pdf(self.output)
     raster = window.canvas.pixmap.cacheKey()
     characters = window.canvas.words
-    with patch('pdf_annotations.buildDocument', wraps=buildDocument) as rebuild:
+    with patch('pdfviewer.core.pdf_annotations.buildDocument', wraps=buildDocument) as rebuild:
       start = time.perf_counter()
       for index in range(5):
         window.annot_store.add(Annotation(
@@ -184,7 +184,7 @@ class PdfViewerTests(unittest.TestCase):
 
   def test_viewer_preserves_filled_form_appearance(self):
     from PyQt6.QtGui import QImage
-    from document_actions import renderImage
+    from pdfviewer.features.document_actions import renderImage
     with fitz.open() as document:
       page = document.new_page(width=400, height=500)
       hidden = page.add_rect_annot(fitz.Rect(10, 10, 200, 200))
@@ -249,7 +249,7 @@ class PdfViewerTests(unittest.TestCase):
     window.canvas._edit_annotation(item)
     self.assertTrue(popup.isVisible())
     popup.editor.setPlainText('保存直前の変更')
-    with patch('document_actions.QFileDialog.getSaveFileName',
+    with patch('pdfviewer.features.document_actions.QFileDialog.getSaveFileName',
                return_value=(self.output, 'PDF')):
       self.assertTrue(window.savePdf())
     with fitz.open(self.output) as document:
@@ -266,7 +266,7 @@ class PdfViewerTests(unittest.TestCase):
   def test_annotation_layer_matches_pdf_rotation_and_crop(self):
     from PyQt6.QtGui import QPainter, QImage
     from PyQt6.QtCore import QRectF
-    from document_actions import renderImage
+    from pdfviewer.features.document_actions import renderImage
     window = self.createWindow()
     for rotation in (0, 90, 180, 270):
       with fitz.open() as document:
@@ -386,9 +386,9 @@ class PdfViewerTests(unittest.TestCase):
     printer = QPrinter(QPrinter.PrinterMode.HighResolution)
     printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
     printer.setOutputFileName(self.output)
-    with patch('document_actions.QPrinter') as printerType, \
-         patch('document_actions.QPrintDialog') as dialogType, \
-         patch('document_actions.QPainter', RecordingPainter), \
+    with patch('pdfviewer.features.document_actions.QPrinter') as printerType, \
+         patch('pdfviewer.features.document_actions.QPrintDialog') as dialogType, \
+         patch('pdfviewer.features.document_actions.QPainter', RecordingPainter), \
          patch.object(QMessageBox, 'critical') as error:
       printerType.PrinterMode = QPrinter.PrinterMode
       printerType.Unit = QPrinter.Unit
@@ -406,7 +406,7 @@ class PdfViewerTests(unittest.TestCase):
       self.assertGreaterEqual(rect.top(), 0)
       self.assertLessEqual(rect.right(), printable.width())
       self.assertLessEqual(rect.bottom(), printable.height())
-    with patch('document_actions.QInputDialog.getItem',
+    with patch('pdfviewer.features.document_actions.QInputDialog.getItem',
                return_value=('144', True)), \
          patch.object(QMessageBox, 'question',
                       return_value=QMessageBox.StandardButton.Yes), \
@@ -426,7 +426,7 @@ class PdfViewerTests(unittest.TestCase):
     window.annot_store.undo()
     with patch.object(QFileDialog, 'getSaveFileName',
                       return_value=(self.output, 'PDF')), \
-         patch('document_actions.saveDocument', side_effect=OSError('denied')), \
+         patch('pdfviewer.features.document_actions.saveDocument', side_effect=OSError('denied')), \
          patch.object(QMessageBox, 'critical'):
       self.assertFalse(window.savePdf())
     self.assertTrue(window.annot_store.dirty)

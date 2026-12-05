@@ -2,6 +2,8 @@
 
 **Mac用軽量PDFビュワー** — PDF-XChange Viewer風のコメント追加・ページキャプチャ機能付き
 
+![スクリーンショット](img/screenshot.png)
+
 ---
 
 ## 機能一覧
@@ -169,24 +171,30 @@ Developer ID署名・公証はまだ行っていません。以前の直接ビ�
 
 ```
 pdf_viewer/
-├── main.py              # エントリーポイント
-├── viewer_window.py     # メインウィンドウ
-├── pdf_document.py      # PDFドキュメント管理
-├── annotations.py       # 注釈データモデル
-├── page_widget.py       # PDFページ描画キャンバス
-├── thumbnail_panel.py   # サムネイルパネル
-├── annotation_panel.py  # コメント一覧パネル
-├── capture.py           # ページキャプチャ機能
-├── pdf_annotations.py   # PDF標準注釈の読込・保存
-├── document_actions.py  # 検索・保存・復旧・印刷・領域キャプチャ
-├── comment_popup.py     # 編集可能なコメント吹き出し
-├── page_renderer.py     # 注釈画像の差分描画・キャッシュ
-├── test_pdf_viewer.py    # 自動テスト
-├── requirements-build.txt # ビルド依存
-├── setup.py             # py2app ビルド設定
-├── requirements.txt     # 依存パッケージ
-├── run.sh               # 起動スクリプト
-└── README.md            # このファイル
+├── main.py                    # エントリーポイント
+├── pdfviewer/                 # アプリケーションパッケージ
+│   ├── core/                  # ドキュメント・注釈モデル層
+│   │   ├── pdf_document.py    # PDFドキュメント管理
+│   │   ├── annotations.py     # 注釈データモデル
+│   │   ├── pdf_annotations.py # PDF標準注釈の読込・保存
+│   │   └── page_renderer.py   # 注釈画像の差分描画・キャッシュ
+│   ├── ui/                    # UIコンポーネント層
+│   │   ├── viewer_window.py   # メインウィンドウ
+│   │   ├── page_widget.py     # PDFページ描画キャンバス
+│   │   ├── thumbnail_panel.py # サムネイルパネル
+│   │   ├── annotation_panel.py # コメント一覧パネル
+│   │   ├── comment_popup.py   # 編集可能なコメント吹き出し
+│   │   └── window_chrome.py   # ツールバー等のウィンドウ装飾
+│   └── features/              # 機能層
+│       ├── capture.py         # ページキャプチャ機能
+│       └── document_actions.py # 検索・保存・復旧・印刷・領域キャプチャ
+├── tests/
+│   └── test_pdf_viewer.py     # 自動テスト
+├── requirements-build.txt     # ビルド依存
+├── setup.py                   # py2app ビルド設定
+├── requirements.txt           # 依存パッケージ
+├── run.sh                     # 起動スクリプト
+└── README.md                  # このファイル
 ```
 
 ---

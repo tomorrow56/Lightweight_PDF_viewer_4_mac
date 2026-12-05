@@ -16,7 +16,7 @@ from PyQt6.QtGui import (
     QPainterPath, QCursor, QPolygonF
 )
 
-from annotations import Annotation, AnnotationType, AnnotationStore
+from pdfviewer.core.annotations import Annotation, AnnotationType, AnnotationStore
 
 
 class ToolMode(object):

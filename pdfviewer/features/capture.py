@@ -13,9 +13,9 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, QRect, QSize, QPoint, pyqtSignal
 from PyQt6.QtGui import QPixmap, QPainter, QColor, QPen, QBrush
 
-from pdf_document import PDFDocument
-from annotations import AnnotationStore, Annotation, AnnotationType
-from page_widget import PageCanvas
+from pdfviewer.core.pdf_document import PDFDocument
+from pdfviewer.core.annotations import AnnotationStore, Annotation, AnnotationType
+from pdfviewer.ui.page_widget import PageCanvas
 
 
 class CaptureDialog(QDialog):
@@ -183,8 +183,8 @@ class CaptureDialog(QDialog):
             progress.setLabelText(f"ページ {page_num + 1} をキャプチャ中...")
 
             # ページをレンダリング
-            from document_actions import renderImage
-            from pdf_annotations import buildDocument
+            from pdfviewer.features.document_actions import renderImage
+            from pdfviewer.core.pdf_annotations import buildDocument
             try:
                 document = buildDocument(
                     self.doc.doc, self.annot_store.get_all(),
