@@ -163,8 +163,11 @@ class CaptureDialog(QDialog):
         include_annot = self.include_annot_check.isChecked()
         save_dir = self.save_dir
 
-        if not os.path.exists(save_dir):
+        try:
             os.makedirs(save_dir, exist_ok=True)
+        except OSError as error:
+            QMessageBox.critical(self, '保存先エラー', str(error))
+            return
 
         progress = QProgressDialog("キャプチャ中...", "キャンセル", 0, len(pages), self)
         progress.setWindowModality(Qt.WindowModality.WindowModal)
@@ -180,15 +183,28 @@ class CaptureDialog(QDialog):
             progress.setLabelText(f"ページ {page_num + 1} をキャプチャ中...")
 
             # ページをレンダリング
-            pixmap = self.doc.get_page_pixmap(page_num, zoom=1.0, dpi=dpi)
-            if pixmap.isNull():
-                continue
+            from document_actions import renderImage
+            from pdf_annotations import buildDocument
+            try:
+                document = buildDocument(
+                    self.doc.doc, self.annot_store.get_all(),
+                    self.doc.originalAnnotations)
+                try:
+                    if not include_annot:
+                        page = document[page_num]
+                        for annot in list(page.annots() or []):
+                            page.delete_annot(annot)
+                    pixmap = QPixmap.fromImage(renderImage(document, page_num, dpi))
+                finally:
+                    document.close()
+            except Exception as error:
+                progress.close()
+                QMessageBox.critical(self, 'キャプチャ失敗', str(error))
+                return
 
             # アノテーションを合成
-            if include_annot:
-                annotations = self.annot_store.get_page_annotations(page_num)
-                if annotations:
-                    pixmap = self._composite_annotations(pixmap, annotations, dpi)
+            if pixmap.isNull():
+                continue
 
             # ファイル名
             if len(pages) == 1:
@@ -200,10 +216,16 @@ class CaptureDialog(QDialog):
 
             # 保存
             quality = 95 if fmt == "jpeg" else -1
-            if fmt == "jpeg":
-                pixmap.save(save_path, "JPEG", quality)
-            else:
-                pixmap.save(save_path, fmt.upper())
+            base, extension = os.path.splitext(save_path)
+            suffix = 1
+            while os.path.exists(save_path):
+                save_path = f'{base}_{suffix}{extension}'
+                suffix += 1
+            if not pixmap.save(save_path, fmt.upper(), quality):
+                progress.close()
+                QMessageBox.critical(self, '出力失敗',
+                                     f'画像を保存できませんでした:\n{save_path}')
+                return
 
             saved_files.append(save_path)
 

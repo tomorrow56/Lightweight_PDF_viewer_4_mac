@@ -12,6 +12,10 @@
 - ズーム: 25%〜400%、幅に合わせる、全体表示
 - Ctrl+ホイールでスムーズズーム
 - キーボードでページ移動
+- 文書全体の文字検索、結果の強調表示・前後移動
+- 文字情報を持つPDFの矩形文字選択・コピー
+- FinderからのPDFオープンとウィンドウへのドラッグ＆ドロップ
+- macOSの印刷ダイアログによる注釈付き印刷（150 DPIで描画）
 
 ### 注釈・コメント機能
 | ツール | ショートカット | 説明 |
@@ -27,26 +31,59 @@
 | テキストボックス | T | テキスト入力ボックス |
 | スタンプ | S | 承認・却下などのスタンプ |
 
+- **コメント吹き出し**: Nで付箋を配置すると、黄色い編集可能な吹き出しを表示
+- **吹き出しの操作**: アイコンをクリックして開き、本文を直接編集。×で閉じても注釈は保持
 - **注釈の編集**: ダブルクリックでテキスト編集
 - **注釈の削除**: 選択後 Delete/Backspace キー、または右クリックメニュー
 - **色変更**: ツールバーのカラーボタン、または右クリックメニュー
-- **自動保存**: PDFと同じフォルダに `.pdfannot` ファイルとして自動保存
+- **PDF標準注釈**: 注釈付きPDFを別名保存し、他のPDFアプリと共有
+- **スタンプ**: 日本語の互換性を優先してFreeText注釈として保存
+- **Undo/Redo**: 注釈の追加・移動・テキスト／色変更・削除に対応（最大100操作）
+- **自動保存**: Application Support内に復旧用JSONを保存。PDF原本は自動上書きしない
+- **復旧**: 同じPDFを再度開いた際に未保存の注釈を復旧するか確認
+- **旧形式移行**: 同名の `.pdfannot` がある場合は確認後に読込。元ファイルは保持
 - **コメント一覧**: 右パネルで全注釈を一覧表示・ジャンプ
+
+文字選択ツールで文字を選び、ハイライトまたは下線ツールを選択すると、
+選択した文字に標準注釈を追加できます。未対応・ロックされた既存注釈は
+編集対象にせず保持します。PDFKitでの読込検証と、プレビュー等での手動編集検証は
+別の確認項目です。
+
+### 描画と編集の応答性
+
+本文と注釈を別レイヤーで表示し、注釈の編集時にPDF全体の複製・本文の再描画を
+行わない構成です。本文画像、PDF描画命令、文字情報、注釈画像をキャッシュします。
+画像キャッシュの上限は本文96 MiB、注釈64 MiBです。印刷・PDF保存・画像出力では
+標準注釈を含むPDFを生成し、画面用キャッシュとは分けています。
+
+吹き出しの入力は350ms停止時に編集履歴へ反映します。保存・文書切替・終了時には
+待機中の入力も先に反映します。PDFにはText注釈と標準Popupを保存します。
 
 ### ページキャプチャ機能
 - 現在のページ / すべてのページ / ページ範囲を指定してキャプチャ
 - 出力フォーマット: PNG / JPEG / BMP
 - 解像度: 72〜300 DPI
 - アノテーションの合成オプション
-- ショートカット: `Ctrl+Shift+S`
+- ショートカット: `⌘⌥S`
+- 領域キャプチャ: ページ上の矩形を指定し、画像保存・クリップボードへコピー
+- 既存の画像ファイルと同名の場合は連番にして保存
 
 ---
 
 ## インストール・起動方法
 
 ### 必要環境
-- macOS 10.14 以降
-- Python 3.9 以降
+- Apple Silicon Mac（Intelは対象外）
+- 開発ビルドの最低OS設定はmacOS 14.0。旧OSの実機検証は別途必要
+- ソース実行・ビルドにはarm64 Python 3.13を推奨
+- `.app`の利用時はPythonの別途インストール不要
+
+初回は専用仮想環境を作成します。グローバル環境にはインストールしません。
+
+```bash
+python3.13 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+```
 
 ### 方法1: シェルスクリプトで起動（推奨）
 
@@ -65,25 +102,33 @@ chmod +x run.sh
 
 ```bash
 # 依存パッケージのインストール
-pip3 install -r requirements.txt
+.venv/bin/python -m pip install -r requirements.txt
 
 # 起動
-python3 main.py
+.venv/bin/python main.py
 
 # PDFファイルを直接開く場合
-python3 main.py /path/to/document.pdf
+.venv/bin/python main.py /path/to/document.pdf
 ```
 
 ### 方法3: .app バンドルとして使用（上級者向け）
 
 ```bash
 # py2app でスタンドアロンアプリを生成
-pip3 install py2app
-python3 setup.py py2app
+bash build_mac_app.sh
 
 # 生成されたアプリを Applications フォルダへ
-cp -r "dist/Mac PDF Viewer.app" /Applications/
+# dist内のZIPを内部ディスク上で展開し、Finderでコピーしてください。
 ```
+
+ビルド前に対象プロジェクト・仮想環境内の `._*` メタデータを除去します。
+外付け上ではビルド中にも再生成されるため、生成とad-hoc署名は内部の一時領域で行い、
+`dist/Mac PDF Viewer-日時.zip` を出力します。アプリの生成先は完了時に表示します。
+一時領域のアプリは永続保存ではないため、ZIPを保存してください。
+
+`PYTHON` で専用Python、`BUILD_ROOT` で内部ディスク上のビルド先を指定できます。
+Developer ID署名・公証はまだ行っていません。以前の直接ビルドが失敗して残った
+`dist/Mac PDF Viewer.app` ではなく、成功したビルドのZIPを使用してください。
 
 ---
 
@@ -92,14 +137,20 @@ cp -r "dist/Mac PDF Viewer.app" /Applications/
 | ショートカット | 機能 |
 |--------------|------|
 | ⌘O | PDFを開く |
-| ⌘S | 注釈を保存 |
-| Ctrl+Shift+S | ページキャプチャ |
+| ⌘S | 注釈付きPDFを保存（初回は別名保存） |
+| ⌘⇧S | PDFを別名で保存 |
+| ⌘F | 文書全体を検索 |
+| ⌘C | 選択文字をコピー |
+| ⌘Z / ⌘⇧Z | Undo / Redo |
+| ⌘P | 印刷 |
+| ⌘W | 文書を閉じる |
+| ⌘⌥S | ページキャプチャ |
 | ← / → | 前/次のページ |
 | ↑ / ↓ | 前/次のページ |
 | ⌘+ | 拡大 |
 | ⌘- | 縮小 |
 | Ctrl+ホイール | ズーム |
-| Ctrl+W | 幅に合わせる |
+| ⌘⌥W | 幅に合わせる |
 | Ctrl+Shift+W | 全体表示 |
 | Esc | 選択ツール |
 | N | テキスト注釈 |
@@ -126,6 +177,12 @@ pdf_viewer/
 ├── thumbnail_panel.py   # サムネイルパネル
 ├── annotation_panel.py  # コメント一覧パネル
 ├── capture.py           # ページキャプチャ機能
+├── pdf_annotations.py   # PDF標準注釈の読込・保存
+├── document_actions.py  # 検索・保存・復旧・印刷・領域キャプチャ
+├── comment_popup.py     # 編集可能なコメント吹き出し
+├── page_renderer.py     # 注釈画像の差分描画・キャッシュ
+├── test_pdf_viewer.py    # 自動テスト
+├── requirements-build.txt # ビルド依存
 ├── setup.py             # py2app ビルド設定
 ├── requirements.txt     # 依存パッケージ
 ├── run.sh               # 起動スクリプト
@@ -136,9 +193,17 @@ pdf_viewer/
 
 ## 注釈データの保存形式
 
-注釈は PDF と同じディレクトリに `.pdfannot` 拡張子の JSON ファイルとして保存されます。
+通常の保存先はPDF本体です。初回は `document_annotated.pdf` を提案し、
+既存ファイルを置き換える場合は確認します。標準注釈は画像への焼き込みではありません。
 
-例: `document.pdf` → `document.pdfannot`
+復旧用JSONはApplication Support内の `recovery` フォルダに保存します。
+文書のパス・サイズ・更新時刻で復旧対象を区別し、破損した復旧データは自動上書きしません。
+明示保存・変更破棄後は復旧対象外として記録します。
+
+旧形式はPDFと同じディレクトリの `.pdfannot` です。
+例: `document.pdf` → `document.pdfannot`。
+以下の1.0形式は移行読込用として残しています。座標は旧150 DPI基準からPDFポイントへ
+変換します。JSONエクスポート・復旧用データにはPDFポイント基準の2.0形式を使用します。
 
 ```json
 {
@@ -165,9 +230,35 @@ pdf_viewer/
 
 ---
 
+## 検証
+
+```bash
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest -v test_pdf_viewer
+bash -n run.sh build_mac_app.sh
+```
+
+自動テストでは標準注釈の保存・再読込、回転ページ、原本保持、保存失敗、
+Undo/Redo、旧形式移行、検索・文字選択、復旧、印刷用PDF生成、領域コピー、
+Finderイベントの受信処理、ショートカットとGUI描画を確認します。
+実プリンターでの印刷、Finderからの実操作、プレビューでの注釈編集は手動検証が必要です。
+OCR、PDF本文の直接編集、ページ編集、複数文書タブ、連続スクロールは未実装です。
+
+---
+
 ## ライセンス
 
-MIT License
+MIT License（既存リポジトリの表記。依存ライブラリのライセンスは別です）
+
+一般配布前に、以下の条件に適合するソース提供・ライセンス文書の同梱などを整備するか、
+必要な商用ライセンスを用意してください。本変更ではライセンスの変更や商用権利の取得は
+行っていません。開発用ZIPは、そのまま一般配布可能であることを保証するものではありません。
+
+- PyQt6: GPLv3または商用ライセンス。LGPL版ではありません。
+- PyMuPDF: AGPLv3または商用ライセンス。
+- Qt、Python、その他同梱ライブラリの条件も確認が必要です。
+
+参考: [PyQtライセンスFAQ](https://www.riverbankcomputing.com/commercial/license-faq)、
+[PyMuPDFライセンス](https://pymupdf.io/licensing)。
 
 使用ライブラリ:
 - [PyQt6](https://www.riverbankcomputing.com/software/pyqt/) — GUI フレームワーク

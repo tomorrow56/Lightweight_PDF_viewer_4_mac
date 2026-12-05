@@ -24,6 +24,9 @@ from page_widget import PageCanvas, ToolMode
 from thumbnail_panel import ThumbnailPanel
 from annotation_panel import AnnotationPanel
 from capture import CaptureDialog
+from document_actions import DocumentActions
+import math
+import fitz
 
 
 class ColorButton(QPushButton):
@@ -64,7 +67,7 @@ class ColorButton(QPushButton):
         self._update_icon()
 
 
-class PDFViewerWindow(QMainWindow):
+class PDFViewerWindow(DocumentActions, QMainWindow):
     """メインウィンドウ"""
 
     def __init__(self):
@@ -84,6 +87,9 @@ class PDFViewerWindow(QMainWindow):
         self._setup_toolbar()
         self._setup_statusbar()
         self._setup_shortcuts()
+        self.setupDocumentActions()
+        from window_chrome import arrangeChrome
+        arrangeChrome(self)
 
     # ─── UI構築 ──────────────────────────────────────────────────────
 
@@ -152,7 +158,7 @@ class PDFViewerWindow(QMainWindow):
             PageCanvas {
                 background: white;
                 border: 1px solid #333;
-                box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+                border-radius: 0;
             }
         """)
 
@@ -218,13 +224,14 @@ class PDFViewerWindow(QMainWindow):
         file_menu.addSeparator()
 
         capture_action = QAction("ページキャプチャ(&C)...", self)
-        capture_action.setShortcut("Ctrl+Shift+S")
+        capture_action.setShortcut('Ctrl+Alt+S')
         capture_action.triggered.connect(self.open_capture_dialog)
         file_menu.addAction(capture_action)
 
         file_menu.addSeparator()
 
         close_action = QAction("閉じる", self)
+        close_action.setShortcut(QKeySequence.StandardKey.Close)
         close_action.triggered.connect(self.close_pdf)
         file_menu.addAction(close_action)
 
@@ -247,7 +254,7 @@ class PDFViewerWindow(QMainWindow):
         view_menu.addAction(zoom_out_action)
 
         fit_width_action = QAction("幅に合わせる(&W)", self)
-        fit_width_action.setShortcut("Ctrl+W")
+        fit_width_action.setShortcut('Ctrl+Alt+W')
         fit_width_action.triggered.connect(self.zoom_fit_width)
         view_menu.addAction(fit_width_action)
 
@@ -525,7 +532,7 @@ class PDFViewerWindow(QMainWindow):
         self.toolbar.addSeparator()
 
         # ── キャプチャ ──
-        capture_btn = make_btn("📷", "ページキャプチャ (Ctrl+Shift+S)")
+        capture_btn = make_btn("📷", "ページキャプチャ (⌘⌥S)")
         capture_btn.clicked.connect(self.open_capture_dialog)
         self.toolbar.addWidget(capture_btn)
 
@@ -555,19 +562,11 @@ class PDFViewerWindow(QMainWindow):
 
     def _setup_shortcuts(self):
         from PyQt6.QtGui import QShortcut
-        QShortcut(QKeySequence("Left"), self, self.prev_page)
-        QShortcut(QKeySequence("Right"), self, self.next_page)
-        QShortcut(QKeySequence("Up"), self, self.prev_page)
-        QShortcut(QKeySequence("Down"), self, self.next_page)
-        QShortcut(QKeySequence("Escape"), self, lambda: self._set_tool(ToolMode.SELECT))
-        QShortcut(QKeySequence("N"), self, lambda: self._set_tool(ToolMode.TEXT_NOTE))
-        QShortcut(QKeySequence("H"), self, lambda: self._set_tool(ToolMode.HIGHLIGHT))
-        QShortcut(QKeySequence("F"), self, lambda: self._set_tool(ToolMode.FREEHAND))
-        QShortcut(QKeySequence("R"), self, lambda: self._set_tool(ToolMode.RECTANGLE))
-        QShortcut(QKeySequence("E"), self, lambda: self._set_tool(ToolMode.ELLIPSE))
-        QShortcut(QKeySequence("A"), self, lambda: self._set_tool(ToolMode.ARROW))
-        QShortcut(QKeySequence("T"), self, lambda: self._set_tool(ToolMode.TEXT_BOX))
-        QShortcut(QKeySequence("S"), self, lambda: self._set_tool(ToolMode.STAMP))
+        for key, callback in (('Left', self.prev_page), ('Right', self.next_page),
+                              ('Up', self.prev_page), ('Down', self.next_page),
+                              ('E', lambda: self._set_tool(ToolMode.ELLIPSE))):
+            shortcut = QShortcut(QKeySequence(key), self.canvas, callback)
+            shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
 
     # ─── PDF操作 ─────────────────────────────────────────────────────
 
@@ -580,13 +579,24 @@ class PDFViewerWindow(QMainWindow):
             self.open_pdf(path)
 
     def open_pdf(self, path: str):
+        if not self.confirmUnsaved():
+            return
         if not self.doc.open(path):
-            QMessageBox.critical(self, "エラー", f"PDFを開けませんでした:\n{path}")
+            QMessageBox.critical(self, 'エラー',
+                                 f'PDFを開けませんでした:\n{self.doc.error}')
             return
 
-        self.annot_store.set_pdf(path)
+        self.commentPopup.forget()
+        self.savedPath = None
         self.current_page = 0
         self.zoom_level = 1.0
+        self.searchResults = []
+        self.searchIndex = -1
+        self.searchCount.setText('0件')
+        self.canvas.searchRects = []
+        self.annot_store.reset(self.doc.originalAnnotations, path)
+        if not self.prepareRecovery(path):
+            self.importLegacy(path)
 
         # サムネイル読み込み
         self.thumbnail_panel.load_thumbnails(self.doc)
@@ -605,12 +615,20 @@ class PDFViewerWindow(QMainWindow):
 
         # タイトル更新
         filename = os.path.basename(path)
-        self.setWindowTitle(f"Mac PDF Viewer — {filename}")
+        self.documentChanged()
+        self.zoom_combo.setCurrentText('100%')
 
     def close_pdf(self):
+        if not self.confirmUnsaved():
+            return
+        self.commentPopup.forget()
+        self.savedPath = None
+        self.recoveryTimer.stop()
+        self.recoveryFile = None
         self.doc.close()
         self.annot_store.clear()
         self.canvas.setVisible(False)
+        self.empty_label.setText('PDFファイルを開いてください\n\nファイル → 開く または ⌘O')
         self.empty_label.setVisible(True)
         self.thumbnail_panel.clear()
         self.annot_panel.clear()
@@ -618,17 +636,34 @@ class PDFViewerWindow(QMainWindow):
         self.canvas.set_annotations([])
         self.page_spin.setMaximum(1)
         self.page_total_label.setText(" / 0")
-        self.setWindowTitle("Mac PDF Viewer")
+        self.documentChanged()
         self._update_status()
 
     def _render_page(self):
         if not self.doc.is_open:
             return
-        pixmap = self.doc.get_page_pixmap(self.current_page, zoom=self.zoom_level, dpi=150)
-        self.canvas.set_pixmap(pixmap, self.current_page, self.zoom_level)
+        try:
+            pixmap = self.doc.get_page_pixmap(
+                self.current_page, zoom=self.zoom_level, dpi=96)
+            if pixmap.isNull():
+                raise ValueError('ページを描画できませんでした。')
+        except Exception as error:
+            self.canvas.setVisible(False)
+            self.empty_label.setText('表示できません。倍率を下げてください。')
+            self.empty_label.setVisible(True)
+            self.statusbar.showMessage(f'描画できません: {error}', 8000)
+            return
+        self.canvas.setVisible(True)
+        self.empty_label.setVisible(False)
+        self.canvas.annotationsBaked = True
+        self.canvas.set_pixmap(pixmap, self.current_page, self.zoom_level * 96 / 72)
+        self.canvas.words = self.doc.getCharacters(self.current_page)
+        self.canvas.searchRects = [r for p, r in self.searchResults
+                                   if p == self.current_page]
         annotations = self.annot_store.get_page_annotations(self.current_page)
         self.canvas.set_annotations(annotations)
         self.canvas.annot_store = self.annot_store
+        self.refreshAnnotationLayer()
 
         # スクロールエリアのサイズ更新
         self.canvas_container.adjustSize()
@@ -648,6 +683,7 @@ class PDFViewerWindow(QMainWindow):
             return
         page_num = max(0, min(page_num, self.doc.page_count - 1))
         if page_num != self.current_page:
+            self.commentPopup.closeComment()
             self.current_page = page_num
             self._render_page()
 
@@ -678,7 +714,7 @@ class PDFViewerWindow(QMainWindow):
             return
         w, h = self.doc.get_page_size(self.current_page)
         available_w = self.scroll_area.viewport().width() - 48
-        zoom = available_w / (w * 150 / 72)
+        zoom = available_w / (w * 96 / 72)
         self._set_zoom(max(0.1, zoom))
 
     def zoom_fit_page(self):
@@ -687,14 +723,17 @@ class PDFViewerWindow(QMainWindow):
         w, h = self.doc.get_page_size(self.current_page)
         available_w = self.scroll_area.viewport().width() - 48
         available_h = self.scroll_area.viewport().height() - 48
-        zoom_w = available_w / (w * 150 / 72)
-        zoom_h = available_h / (h * 150 / 72)
+        zoom_w = available_w / (w * 96 / 72)
+        zoom_h = available_h / (h * 96 / 72)
         self._set_zoom(max(0.1, min(zoom_w, zoom_h)))
 
     def _set_zoom(self, zoom: float):
+        if not math.isfinite(zoom):
+            return
+        zoom = min(4.0, max(0.25, zoom))
         self.zoom_level = zoom
-        self.doc.invalidate_cache()
         self._render_page()
+        self.positionComment()
         pct = int(zoom * 100)
         self.zoom_combo.blockSignals(True)
         self.zoom_combo.setCurrentText(f"{pct}%")
@@ -730,14 +769,23 @@ class PDFViewerWindow(QMainWindow):
     # ─── ツール ──────────────────────────────────────────────────────
 
     def _set_tool(self, mode: str):
+        if not self.doc.is_open:
+            return
+        from window_chrome import syncChromeTools
+        if mode in ('highlight', 'underline') and self.markupSelectedText(mode):
+            syncChromeTools(self)
+            return
         self.canvas.set_tool(mode)
+        syncChromeTools(self)
         self.canvas.current_color = self.color_btn.color
         if mode in self.tool_buttons:
             self.tool_buttons[mode].setChecked(True)
 
         tool_names = {
-            ToolMode.SELECT:    "選択",
-            ToolMode.TEXT_NOTE: "テキスト注釈",
+            ToolMode.SELECT:    "注釈を選択",
+            ToolMode.TEXT_SELECT: "文字を選択",
+            ToolMode.REGION:    "領域キャプチャ",
+            ToolMode.TEXT_NOTE: "付箋コメント",
             ToolMode.HIGHLIGHT: "ハイライト",
             ToolMode.UNDERLINE: "下線",
             ToolMode.FREEHAND:  "手書き",
@@ -778,6 +826,8 @@ class PDFViewerWindow(QMainWindow):
         self.go_to_page(annot.page)
         self.canvas._selected_annot = annot
         self.canvas.update()
+        if annot.type == AnnotationType.TEXT_NOTE.value:
+            self.openComment(annot)
 
     def _on_annotation_deleted_from_panel(self, annot_id: str):
         """パネルから削除された場合、キャンバスも更新"""
@@ -790,10 +840,7 @@ class PDFViewerWindow(QMainWindow):
     # ─── 保存・エクスポート ───────────────────────────────────────────
 
     def save_annotations(self):
-        if not self.doc.is_open:
-            return
-        self.annot_store._auto_save()
-        self.statusbar.showMessage("注釈を保存しました", 2000)
+        return self.savePdf()
 
     def export_annotations(self):
         if not self.doc.is_open:
@@ -804,7 +851,11 @@ class PDFViewerWindow(QMainWindow):
             "JSONファイル (*.json)"
         )
         if path:
-            self.annot_store.save(path)
+            try:
+                self.annot_store.save(path)
+            except Exception as error:
+                QMessageBox.critical(self, 'エクスポート失敗', str(error))
+                return
             self.statusbar.showMessage(f"注釈をエクスポートしました: {path}", 3000)
 
     # ─── キャプチャ ──────────────────────────────────────────────────
@@ -839,7 +890,7 @@ class PDFViewerWindow(QMainWindow):
         QMessageBox.about(
             self, "Mac PDF Viewer について",
             "<h2>Mac PDF Viewer</h2>"
-            "<p>バージョン 1.0.0</p>"
+            "<p>バージョン 1.2.0</p>"
             "<p>軽量・高機能なMac用PDFビュワー</p>"
             "<p>PDF-XChange Viewer風のコメント追加・ページキャプチャ機能を搭載</p>"
             "<hr>"
@@ -852,7 +903,7 @@ class PDFViewerWindow(QMainWindow):
 <table>
 <tr><td><b>⌘O</b></td><td>PDFを開く</td></tr>
 <tr><td><b>⌘S</b></td><td>注釈を保存</td></tr>
-<tr><td><b>Ctrl+Shift+S</b></td><td>ページキャプチャ</td></tr>
+<tr><td><b>⌘⌥S</b></td><td>ページキャプチャ</td></tr>
 <tr><td><b>←/→ または ↑/↓</b></td><td>前/次のページ</td></tr>
 <tr><td><b>⌘+ / ⌘-</b></td><td>拡大/縮小</td></tr>
 <tr><td><b>Ctrl+ホイール</b></td><td>ズーム</td></tr>
@@ -874,6 +925,9 @@ class PDFViewerWindow(QMainWindow):
         msg.exec()
 
     def closeEvent(self, event):
-        if self.doc.is_open:
-            self.save_annotations()
+        if not self.confirmUnsaved():
+            event.ignore()
+            return
+        self.recoveryTimer.stop()
+        self.doc.close()
         event.accept()

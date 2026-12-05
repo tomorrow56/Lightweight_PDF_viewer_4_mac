@@ -9,16 +9,33 @@ import os
 
 # PyQt6のインポート
 from PyQt6.QtWidgets import QApplication
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QEvent, QTimer
 from PyQt6.QtGui import QIcon
 
 from viewer_window import PDFViewerWindow
 
 
+class PDFApplication(QApplication):
+    def __init__(self, args):
+        super().__init__(args)
+        self.window = None
+        self.pendingFiles = []
+
+    def event(self, event):
+        if event.type() == QEvent.Type.FileOpen:
+            path = event.file()
+            if self.window:
+                QTimer.singleShot(0, lambda: self.window.open_pdf(path))
+            else:
+                self.pendingFiles.append(path)
+            return True
+        return super().event(event)
+
+
 def main():
-    app = QApplication(sys.argv)
+    app = PDFApplication(sys.argv)
     app.setApplicationName("Mac PDF Viewer")
-    app.setApplicationVersion("1.0.0")
+    app.setApplicationVersion("1.2.0")
     app.setOrganizationName("MacPDFViewer")
 
     # macOS風スタイル
@@ -38,7 +55,11 @@ def main():
     app.setPalette(palette)
 
     window = PDFViewerWindow()
+    app.window = window
     window.show()
+    if app.pendingFiles:
+        path = app.pendingFiles[-1]
+        QTimer.singleShot(0, lambda: window.open_pdf(path))
 
     # コマンドライン引数でPDFを開く
     if len(sys.argv) > 1:

@@ -30,6 +30,8 @@ class ToolMode(object):
     ARROW = "arrow"
     TEXT_BOX = "text_box"
     STAMP = "stamp"
+    TEXT_SELECT = 'text_select'
+    REGION = 'region'
 
 
 class PageCanvas(QWidget):
@@ -39,6 +41,11 @@ class PageCanvas(QWidget):
     annotation_selected = pyqtSignal(object)
     annotation_deleted = pyqtSignal(str)
     request_repaint = pyqtSignal()
+    interactionStarted = pyqtSignal()
+    interactionFinished = pyqtSignal()
+    commentRequested = pyqtSignal(object)
+    regionSelected = pyqtSignal(QRectF)
+    textSelected = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -59,12 +66,24 @@ class PageCanvas(QWidget):
         self._freehand_points = []
         self._selected_annot: Annotation = None
         self._drag_offset = QPointF()
+        self._dragDelta = QPointF()
+        self._freehandPath = QPainterPath()
         self._resize_handle = None
+        self.words = []
+        self.selectedWords = []
+        self.selectedText = ''
+        self.searchRects = []
+        self.annotationsBaked = False
+        self.annotationSprites = []
 
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
     def set_pixmap(self, pixmap: QPixmap, page_num: int, zoom: float):
+        self._selected_annot = None
+        self._drawing = False
+        self.selectedWords = []
+        self.selectedText = ''
         self.pixmap = pixmap
         self.page_num = page_num
         self.zoom = zoom
@@ -105,23 +124,51 @@ class PageCanvas(QWidget):
             painter.drawPixmap(0, 0, self.pixmap)
 
         # アノテーション描画
-        for annot in self.annotations:
-            self._draw_annotation(painter, annot)
+        for identity, pixmap, rect in self.annotationSprites:
+            target = QRectF(rect.x() * self.zoom, rect.y() * self.zoom,
+                            rect.width() * self.zoom, rect.height() * self.zoom)
+            if (self._drawing and self.tool_mode == ToolMode.SELECT
+                    and self._selected_annot and identity == self._selected_annot.id):
+                target.translate(self._dragDelta)
+            painter.drawPixmap(target, pixmap, QRectF(pixmap.rect()))
+        if not self.annotationsBaked:
+            for annot in self.annotations:
+                painter.save()
+                if self._drawing and annot is self._selected_annot:
+                    painter.translate(self._dragDelta)
+                self._draw_annotation(painter, annot)
+                painter.restore()
 
         # 選択ハンドル
         if self._selected_annot:
+            painter.save()
+            if self._drawing and self.tool_mode == ToolMode.SELECT:
+                painter.translate(self._dragDelta)
             self._draw_selection_handles(painter, self._selected_annot)
+            painter.restore()
 
         # 描画中のプレビュー
         if self._drawing:
             self._draw_preview(painter)
 
+        for rect in self.searchRects:
+            painter.fillRect(QRectF(rect[0] * self.zoom,
+                                    rect[1] * self.zoom,
+                                    (rect[2] - rect[0]) * self.zoom,
+                                    (rect[3] - rect[1]) * self.zoom),
+                             QColor(255, 160, 0, 80))
+        for word in self.selectedWords:
+            painter.fillRect(QRectF(word[0] * self.zoom,
+                                    word[1] * self.zoom,
+                                    (word[2] - word[0]) * self.zoom,
+                                    (word[3] - word[1]) * self.zoom),
+                             QColor(0, 122, 255, 70))
         painter.end()
 
     def _draw_annotation(self, painter: QPainter, annot: Annotation):
         color = QColor(annot.color)
         color.setAlphaF(annot.opacity)
-        pen = QPen(color, annot.line_width)
+        pen = QPen(color, annot.line_width * self.zoom)
         painter.setPen(pen)
 
         z = self.zoom
@@ -131,6 +178,17 @@ class PageCanvas(QWidget):
         h = annot.height * z
 
         atype = annot.type
+        if atype in ('highlight', 'underline') and annot.quads:
+            for quad in annot.quads:
+                points = [QPointF(p[0] * z, p[1] * z) for p in quad]
+                if atype == 'highlight':
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.setBrush(QBrush(color))
+                    painter.drawPolygon(QPolygonF(
+                        [points[i] for i in (0, 1, 3, 2)]))
+                else:
+                    painter.drawLine(points[2], points[3])
+            return
 
         if atype == AnnotationType.HIGHLIGHT.value:
             fill = QColor(annot.color)
@@ -169,7 +227,7 @@ class PageCanvas(QWidget):
 
         elif atype == AnnotationType.TEXT_NOTE.value:
             # 付箋アイコン
-            icon_size = 24
+            icon_size = 24 * z
             fill = QColor(annot.color)
             fill.setAlphaF(0.9)
             painter.setBrush(QBrush(fill))
@@ -187,7 +245,8 @@ class PageCanvas(QWidget):
             painter.setPen(QPen(color, 1))
             painter.drawRect(QRectF(x, y, w, h))
             painter.setPen(QPen(QColor(30, 30, 30), 1))
-            font = QFont("Hiragino Sans", annot.font_size)
+            font = QFont('Hiragino Sans')
+            font.setPixelSize(max(1, round(annot.font_size * z)))
             painter.setFont(font)
             painter.drawText(QRectF(x + 4, y + 4, w - 8, h - 8),
                              Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft |
@@ -270,7 +329,10 @@ class PageCanvas(QWidget):
             abs(cp.x() - sp.x()), abs(cp.y() - sp.y())
         )
 
-        if self.tool_mode == ToolMode.RECTANGLE:
+        if self.tool_mode in (ToolMode.REGION, ToolMode.TEXT_SELECT):
+            painter.setBrush(QColor(0, 122, 255, 40))
+            painter.drawRect(rect)
+        elif self.tool_mode == ToolMode.RECTANGLE:
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(rect)
         elif self.tool_mode == ToolMode.ELLIPSE:
@@ -286,18 +348,15 @@ class PageCanvas(QWidget):
             painter.drawRect(rect)
         elif self.tool_mode == ToolMode.FREEHAND:
             if len(self._freehand_points) > 1:
-                path = QPainterPath()
-                path.moveTo(self._freehand_points[0])
-                for pt in self._freehand_points[1:]:
-                    path.lineTo(pt)
                 painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawPath(path)
+                painter.drawPath(self._freehandPath)
 
     # ─── マウスイベント ───────────────────────────────────────────────
 
     def mousePressEvent(self, event):
         pos = event.position()
         if event.button() == Qt.MouseButton.LeftButton:
+            self.interactionStarted.emit()
             if self.tool_mode == ToolMode.SELECT:
                 self._handle_select_press(pos)
             else:
@@ -305,6 +364,7 @@ class PageCanvas(QWidget):
                 self._start_pos = pos
                 self._current_pos = pos
                 self._freehand_points = [pos]
+                self._freehandPath = QPainterPath(pos)
         elif event.button() == Qt.MouseButton.RightButton:
             self._show_context_menu(pos, event.globalPosition().toPoint())
 
@@ -315,24 +375,46 @@ class PageCanvas(QWidget):
             z = self.zoom
             new_x = (pos.x() - self._drag_offset.x()) / z
             new_y = (pos.y() - self._drag_offset.y()) / z
-            self._selected_annot.x = new_x
-            self._selected_annot.y = new_y
+            self._dragDelta = QPointF(
+                (new_x - self._selected_annot.x) * z,
+                (new_y - self._selected_annot.y) * z)
+
             self.update()
         elif self._drawing:
             self._current_pos = pos
             if self.tool_mode == ToolMode.FREEHAND:
                 self._freehand_points.append(pos)
+                self._freehandPath.lineTo(pos)
             self.update()
 
     def mouseReleaseEvent(self, event):
         if event.button() != Qt.MouseButton.LeftButton:
             return
+        self.interactionFinished.emit()
 
         if self.tool_mode == ToolMode.SELECT:
             if self._selected_annot and self._drawing:
                 # 移動確定
-                if self.annot_store:
-                    self.annot_store.update(self._selected_annot)
+                item = self._selected_annot
+                dx = self._dragDelta.x() / self.zoom
+                dy = self._dragDelta.y() / self.zoom
+                moved = bool(dx or dy)
+                self._drawing = False
+                self._dragDelta = QPointF()
+                if moved:
+                    item.x += dx
+                    item.y += dy
+                    for point in item.points:
+                        point['x'] += dx
+                        point['y'] += dy
+                    for quad in item.quads:
+                        for point in quad:
+                            point[0] += dx
+                            point[1] += dy
+                if moved and self.annot_store:
+                    self.annot_store.update(item)
+                elif item.type == AnnotationType.TEXT_NOTE.value:
+                    self.commentRequested.emit(item)
             self._drawing = False
             return
 
@@ -348,7 +430,21 @@ class PageCanvas(QWidget):
         dx = abs(pos.x() - sp.x())
         dy = abs(pos.y() - sp.y())
 
-        if self.tool_mode == ToolMode.TEXT_NOTE:
+        if self.tool_mode in (ToolMode.REGION, ToolMode.TEXT_SELECT):
+            rect = QRectF(sp / z, pos / z).normalized()
+            if self.tool_mode == ToolMode.REGION:
+                if rect.width() > 1 and rect.height() > 1:
+                    self.regionSelected.emit(rect)
+            else:
+                self.selectedWords = [w for w in self.words if rect.intersects(
+                    QRectF(w[0], w[1], w[2] - w[0], w[3] - w[1]))]
+                lines = {}
+                for word in self.selectedWords:
+                    lines.setdefault(tuple(word[5:7]), []).append(word[4])
+                self.selectedText = '\n'.join(''.join(chars)
+                                               for chars in lines.values())
+                self.textSelected.emit(self.selectedText)
+        elif self.tool_mode == ToolMode.TEXT_NOTE:
             self._create_text_note(sp)
         elif self.tool_mode == ToolMode.FREEHAND:
             if len(self._freehand_points) > 2:
@@ -376,6 +472,7 @@ class PageCanvas(QWidget):
         if annot:
             self._selected_annot = annot
             self._drawing = True
+            self._dragDelta = QPointF()
             z = self.zoom
             self._drag_offset = QPointF(
                 pos.x() - annot.x * z,
@@ -399,31 +496,27 @@ class PageCanvas(QWidget):
             if annot.type == AnnotationType.TEXT_NOTE.value:
                 aw = max(aw, 28)
                 ah = max(ah, 28)
-            rect = QRectF(ax - 4, ay - 4, aw + 8, ah + 8)
+            rect = QRectF(ax, ay, aw, ah).normalized().adjusted(-4, -4, 4, 4)
             if rect.contains(pos):
                 return annot
         return None
 
     def _create_text_note(self, pos: QPointF):
-        text, ok = QInputDialog.getMultiLineText(
-            self, "テキスト注釈", "注釈テキストを入力してください:", ""
+        z = self.zoom
+        annot = Annotation(
+            type=AnnotationType.TEXT_NOTE.value,
+            page=self.page_num,
+            x=pos.x() / z,
+            y=pos.y() / z,
+            width=24,
+            height=24,
+            color=self.current_color.name(),
+            opacity=0.9,
+            font_size=self.current_font_size,
+            line_width=self.current_line_width,
         )
-        if ok and text:
-            z = self.zoom
-            annot = Annotation(
-                type=AnnotationType.TEXT_NOTE.value,
-                page=self.page_num,
-                x=pos.x() / z,
-                y=pos.y() / z,
-                width=24,
-                height=24,
-                color=self.current_color.name(),
-                opacity=0.9,
-                text=text,
-                font_size=self.current_font_size,
-                line_width=self.current_line_width,
-            )
-            self._add_annotation(annot)
+        self._add_annotation(annot)
+        self.commentRequested.emit(annot)
 
     def _create_freehand(self):
         z = self.zoom
@@ -527,6 +620,9 @@ class PageCanvas(QWidget):
         self.update()
 
     def _edit_annotation(self, annot: Annotation):
+        if annot.type == AnnotationType.TEXT_NOTE.value:
+            self.commentRequested.emit(annot)
+            return
         if annot.type in (AnnotationType.TEXT_NOTE.value,
                           AnnotationType.TEXT_BOX.value,
                           AnnotationType.STAMP.value):

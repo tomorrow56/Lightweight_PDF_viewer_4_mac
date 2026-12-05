@@ -32,3 +32,5 @@ build/
 # テスト用ファイル
 test_*.py
 /tmp/
+.venv/
+!test_pdf_viewer.py

@@ -47,6 +47,7 @@ class AnnotationListItem(QListWidgetItem):
 
     def _refresh(self):
         annot = self.annot
+        self.viewKey = (annot.type, annot.page, annot.text, annot.color)
         icon = TYPE_ICONS.get(annot.type, "?")
         label = TYPE_LABELS.get(annot.type, annot.type)
         text_preview = annot.text[:30] + ("…" if len(annot.text) > 30 else "") if annot.text else ""
@@ -56,7 +57,7 @@ class AnnotationListItem(QListWidgetItem):
             display += f"\n    {text_preview}"
 
         self.setText(display)
-        self.setForeground(QColor(annot.color))
+        self.setForeground(QColor('#000000'))
         self.setSizeHint(QSize(200, 44))
 
 
@@ -111,7 +112,7 @@ class AnnotationPanel(QWidget):
             }
             QListWidget::item:selected {
                 background: #e8f0fe;
-                color: #333;
+                color: #000000;
             }
             QListWidget::item:hover {
                 background: #f0f4ff;
@@ -148,11 +149,24 @@ class AnnotationPanel(QWidget):
     def refresh(self, annot_store: AnnotationStore):
         """アノテーション一覧を更新"""
         self.annot_store = annot_store
-        self.list_widget.clear()
+        existing = {self.list_widget.item(i).annot.id: self.list_widget.item(i)
+                    for i in range(self.list_widget.count())}
         annotations = sorted(annot_store.get_all(), key=lambda a: (a.page, a.created_at))
-        for annot in annotations:
-            item = AnnotationListItem(annot)
-            self.list_widget.addItem(item)
+        for index, annot in enumerate(annotations):
+            item = existing.pop(annot.id, None)
+            if item is None:
+                item = AnnotationListItem(annot)
+                self.list_widget.insertItem(index, item)
+            else:
+                item.annot = annot
+                key = (annot.type, annot.page, annot.text, annot.color)
+                if item.viewKey != key:
+                    item._refresh()
+                if self.list_widget.item(index) is not item:
+                    self.list_widget.takeItem(self.list_widget.row(item))
+                    self.list_widget.insertItem(index, item)
+        for item in existing.values():
+            self.list_widget.takeItem(self.list_widget.row(item))
         self.count_label.setText(f"{len(annotations)}件")
 
     def _on_item_double_clicked(self, item: QListWidgetItem):
@@ -180,9 +194,9 @@ class AnnotationPanel(QWidget):
                 )
                 if ok:
                     item.annot.text = text
+                    item._refresh()
                     if self.annot_store:
                         self.annot_store.update(item.annot)
-                    item._refresh()
         elif action == del_action:
             self._delete_item(item)
 
@@ -193,12 +207,12 @@ class AnnotationPanel(QWidget):
 
     def _delete_item(self, item: AnnotationListItem):
         annot_id = item.annot.id
-        if self.annot_store:
-            self.annot_store.delete(annot_id)
         row = self.list_widget.row(item)
         self.list_widget.takeItem(row)
         total = self.list_widget.count()
         self.count_label.setText(f"{total}件")
+        if self.annot_store:
+            self.annot_store.delete(annot_id)
         self.annotation_deleted.emit(annot_id)
 
     def clear(self):

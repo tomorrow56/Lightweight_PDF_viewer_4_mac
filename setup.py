@@ -7,30 +7,38 @@ Mac用スタンドアロン .app バンドルを生成する
 """
 
 from setuptools import setup
+from pathlib import Path
 
 APP = ['main.py']
 DATA_FILES = []
 OPTIONS = {
     'argv_emulation': False,
-    'iconfile': 'icon.icns',  # アイコンファイル（任意）
+    'iconfile': 'icon.icns' if Path('icon.icns').is_file() else None,  # アイコンファイル（任意）
+    'arch': 'arm64',
     'plist': {
         'CFBundleName': 'Mac PDF Viewer',
         'CFBundleDisplayName': 'Mac PDF Viewer',
         'CFBundleGetInfoString': "軽量PDFビュワー",
         'CFBundleIdentifier': "com.macpdfviewer.app",
-        'CFBundleVersion': "1.0.0",
-        'CFBundleShortVersionString': "1.0.0",
+        'CFBundleVersion': "1.2.0",
+        'CFBundleShortVersionString': "1.2.0",
         'NSHumanReadableCopyright': u"Mac PDF Viewer",
         'CFBundleDocumentTypes': [
             {
                 'CFBundleTypeName': 'PDF Document',
                 'CFBundleTypeExtensions': ['pdf'],
-                'CFBundleTypeRole': 'Viewer',
+                'CFBundleTypeRole': 'Editor',
+                'LSItemContentTypes': ['com.adobe.pdf'],
+                'LSHandlerRank': 'Alternate',
             }
         ],
         'NSHighResolutionCapable': True,
+        'LSMinimumSystemVersion': '14.0',
     },
-    'packages': ['PyQt6', 'fitz'],
+    'packages': ['fitz', 'pymupdf'],
+    'qt_plugins': ['platforms/libqcocoa.dylib', 'imageformats'],
+    'excludes': ['tkinter', 'test', 'unittest'],
+    'strip': False,
     'includes': [
         'pdf_document',
         'annotations',
@@ -39,6 +47,15 @@ OPTIONS = {
         'annotation_panel',
         'capture',
         'viewer_window',
+        'pdf_annotations',
+        'document_actions',
+        'comment_popup',
+        'page_renderer',
+        'window_chrome',
+        'PyQt6.QtCore',
+        'PyQt6.QtGui',
+        'PyQt6.QtWidgets',
+        'PyQt6.QtPrintSupport',
     ],
 }
 

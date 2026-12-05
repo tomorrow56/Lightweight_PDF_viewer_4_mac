@@ -6,7 +6,7 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QListWidget, QListWidgetItem,
     QLabel, QSizePolicy
 )
-from PyQt6.QtCore import Qt, pyqtSignal, QSize, QThread, pyqtSlot
+from PyQt6.QtCore import Qt, pyqtSignal, QSize, QThread, pyqtSlot, QTimer
 from PyQt6.QtGui import QPixmap, QIcon, QColor
 from pdf_document import PDFDocument
 
@@ -20,6 +20,9 @@ class ThumbnailPanel(QWidget):
         super().__init__(parent)
         self.doc: PDFDocument = None
         self._setup_ui()
+        self.loadTimer = QTimer(self)
+        self.loadTimer.timeout.connect(self.loadNextThumbnail)
+        self.nextThumbnail = 0
 
     def _setup_ui(self):
         layout = QVBoxLayout(self)
@@ -72,15 +75,28 @@ class ThumbnailPanel(QWidget):
         self.setStyleSheet("background: #f0f0f2;")
 
     def load_thumbnails(self, doc: PDFDocument):
+        self.loadTimer.stop()
         self.doc = doc
         self.list_widget.clear()
-
         for i in range(doc.page_count):
             item = QListWidgetItem(f"  {i + 1}")
             item.setSizeHint(QSize(120, 150))
+            self.list_widget.addItem(item)
+        self.nextThumbnail = 0
+        if doc.page_count > 0:
+            self.list_widget.setCurrentRow(0)
+            self.loadTimer.start(10)
 
+    def loadNextThumbnail(self):
+        if not self.doc or not self.doc.is_open or self.nextThumbnail >= self.doc.page_count:
+            self.loadTimer.stop()
+            return
+        index = self.nextThumbnail
+        self.nextThumbnail += 1
+        item = self.list_widget.item(index)
+        if item:
             # サムネイル生成（低解像度）
-            pixmap = doc.get_page_pixmap(i, zoom=1.0, dpi=36)
+            pixmap = self.doc.get_page_pixmap(index, zoom=1.0, dpi=36)
             if not pixmap.isNull():
                 scaled = pixmap.scaled(
                     100, 130,
@@ -88,11 +104,6 @@ class ThumbnailPanel(QWidget):
                     Qt.TransformationMode.SmoothTransformation
                 )
                 item.setIcon(QIcon(scaled))
-
-            self.list_widget.addItem(item)
-
-        if doc.page_count > 0:
-            self.list_widget.setCurrentRow(0)
 
     def set_current_page(self, page_num: int):
         self.list_widget.blockSignals(True)
@@ -104,5 +115,6 @@ class ThumbnailPanel(QWidget):
             self.page_selected.emit(row)
 
     def clear(self):
+        self.loadTimer.stop()
         self.list_widget.clear()
         self.doc = None
