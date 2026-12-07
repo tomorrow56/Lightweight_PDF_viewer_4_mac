@@ -1,8 +1,9 @@
 import re
 
-from PyQt6.QtCore import Qt, QSize, QRectF, QPointF
+from PyQt6.QtCore import Qt, QSize, QRectF, QPointF, QObject, QEvent
 from PyQt6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap
-from PyQt6.QtWidgets import QToolBar, QToolButton, QWidgetAction, QStyle
+from PyQt6.QtWidgets import (QToolBar, QToolButton, QWidgetAction, QStyle,
+                             QInputDialog, QApplication)
 
 from pdfviewer.ui.page_widget import ToolMode
 
@@ -20,6 +21,29 @@ TOOL_LABELS = {
   ToolMode.TEXT_BOX: 'テキストボックス',
   ToolMode.STAMP: 'スタンプ',
 }
+
+
+class MenuSwitcher(QObject):
+  """メニューが開いている間、隣のメニューボタンへのホバーで切替える
+  ポップアップはマウスイベントを捕捉するため、アプリケーション全体の
+  MouseMove を監視してカーソル位置で判定する"""
+
+  def __init__(self, window):
+    super().__init__(window)
+    self.openMenu = None
+    self.buttons = []
+
+  def eventFilter(self, obj, event):
+    if (self.openMenu is not None and
+        event.type() == QEvent.Type.MouseMove):
+      pos = event.globalPosition().toPoint()
+      for button in self.buttons:
+        if button.rect().contains(button.mapFromGlobal(pos)):
+          if button.menu() is not self.openMenu:
+            self.openMenu.hide()
+            button.showMenu()
+          break
+    return False
 
 
 def toolIcon(mode):
@@ -137,7 +161,9 @@ def arrangeChrome(window):
   viewMenu = addMenu('表示', ['拡大', '縮小', '幅に合わせる',
                            'ページ全体を表示', None, 'サムネイルパネル',
                            'コメントパネル'])
-  addMenu('ドキュメント', ['最初のページ', '前のページ', '次のページ', '最後のページ'])
+  documentMenu = addMenu(
+    'ドキュメント',
+    ['最初のページ', '前のページ', '次のページ', '最後のページ'])
   commentMenu = addMenu(
     'コメント', ['テキスト注釈', 'ハイライト', '下線', None, '手書き',
                '矩形', '矢印', 'テキストボックス', 'スタンプ'])
@@ -152,6 +178,49 @@ def arrangeChrome(window):
   actions['テキスト注釈'].setText('付箋コメント')
   actions['選択ツール'].setText('注釈を選択')
   actions['文字選択ツール'].setText('文字を選択')
+
+  # ツールバーの全機能をメニューからも操作できるようにする
+  def gotoPage():
+    if not window.doc.is_open:
+      return
+    number, ok = QInputDialog.getInt(
+      window, 'ページへ移動', 'ページ番号:', window.current_page + 1,
+      1, window.doc.page_count)
+    if ok:
+      window.go_to_page(number - 1)
+
+  gotoAction = QAction('ページへ移動...', window)
+  gotoAction.setShortcut('Ctrl+G')
+  gotoAction.triggered.connect(gotoPage)
+  documentMenu.addSeparator()
+  documentMenu.addAction(gotoAction)
+
+  zoomMenu = viewMenu.addMenu('倍率')
+  for pct in ('50%', '75%', '100%', '125%', '150%', '200%', '300%', '400%'):
+    zoomMenu.addAction(
+      pct, lambda checked=False, value=pct:
+      window.zoom_combo.setCurrentText(value))
+
+  commentMenu.addSeparator()
+  colorAction = QAction('注釈の色...', window)
+  colorAction.triggered.connect(window.color_btn.click)
+  commentMenu.addAction(colorAction)
+
+  widthMenu = commentMenu.addMenu('線幅')
+  window.lineWidthActions = []
+  for width in ('1', '2', '3', '4', '6', '8'):
+    widthAction = QAction(f'{width} pt', window, checkable=True)
+    widthAction.triggered.connect(
+      lambda checked, value=width: window.line_width_combo.setCurrentText(value))
+    widthMenu.addAction(widthAction)
+    window.lineWidthActions.append((width, widthAction))
+
+  def syncLineWidth(text):
+    for width, widthAction in window.lineWidthActions:
+      widthAction.setChecked(width == text)
+
+  window.line_width_combo.currentTextChanged.connect(syncLineWidth)
+  syncLineWidth(window.line_width_combo.currentText())
 
   for bar in originalBars:
     window.removeToolBarBreak(bar)
@@ -327,5 +396,41 @@ def arrangeChrome(window):
       shortcut = action.shortcut().toString()
       suffix = f' ({shortcut})' if shortcut else ''
       window.tool_buttons[mode].setToolTip(TOOL_LABELS[mode] + suffix)
+
+  # ウインドウ内メニュー行をツールバー領域の最上段に配置する
+  # ネイティブメニューと同じQMenuを共有するため、両方の操作は常に同期する
+  menuToolbar = toolbar('メニュー', 'menuToolbar')
+  menuToolbar.setMovable(False)
+  menuToolbar.setStyleSheet('''
+    QToolBar { border-bottom: 1px solid #ccc; }
+    QToolButton { border: none; background: transparent;
+                  padding: 2px 4px; margin: 0px; font-size: 13px; }
+    QToolButton:hover { background: rgba(0, 0, 0, 0.08);
+                        border-radius: 4px; }
+    QToolButton::menu-indicator { image: none; width: 0; }
+    QToolButton::menu-button { border: none; width: 0; }
+    QToolButton::menu-arrow { image: none; width: 0; }
+  ''')
+  menuToolbar.layout().setSpacing(0)
+  window.insertToolBar(window.fileToolbar, menuToolbar)
+  window.insertToolBarBreak(window.fileToolbar)
+  switcher = MenuSwitcher(window)
+  window.menuSwitcher = switcher
+  QApplication.instance().installEventFilter(switcher)
+  for top in menuBar.actions():
+    if top.menu():
+      menu = top.menu()
+      button = QToolButton()
+      button.setText(menu.title())
+      button.setMenu(menu)
+      button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+      switcher.buttons.append(button)
+      menu.aboutToShow.connect(
+        lambda m=menu: setattr(switcher, 'openMenu', m))
+      menu.aboutToHide.connect(
+        lambda m=menu: (setattr(switcher, 'openMenu', None)
+                        if switcher.openMenu is m else None))
+      menuToolbar.addWidget(button)
+
   for bar in originalBars:
     bar.deleteLater()

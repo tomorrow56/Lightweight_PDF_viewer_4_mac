@@ -471,11 +471,36 @@ class PdfViewerTests(unittest.TestCase):
     window.show()
     APP.processEvents()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-    menus = [action.text() for action in window.menuBar().actions()]
-    self.assertEqual(menus, ['ファイル', '編集', '表示', 'ドキュメント',
-                             'コメント', 'ツール', 'ウインドウ', 'ヘルプ'])
+    menus = ['ファイル', '編集', '表示', 'ドキュメント', 'コメント',
+             'ツール', 'ウインドウ', 'ヘルプ']
+    native = [action.text() for action in window.menuBar().actions()]
+    self.assertEqual(menus, native)
+    menuToolbar = window.findChild(QToolBar, 'menuToolbar')
+    self.assertIsNotNone(menuToolbar)
+    menuButtons = [menuToolbar.widgetForAction(action)
+                   for action in menuToolbar.actions()]
+    self.assertEqual([button.text() for button in menuButtons], menus)
+    self.assertTrue(all(button.menu() for button in menuButtons))
+    from PyQt6.QtCore import QPointF
+    from PyQt6.QtGui import QMouseEvent
+    switcher = window.menuSwitcher
+    shown = []
+    menuButtons[1].showMenu = (
+      lambda b=menuButtons[1]: shown.append(b))
+    switcher.openMenu = menuButtons[0].menu()
+    over = menuButtons[1].mapToGlobal(
+      menuButtons[1].rect().center())
+    move = QMouseEvent(QEvent.Type.MouseMove, QPointF(0, 0),
+                       QPointF(over), Qt.MouseButton.NoButton,
+                       Qt.MouseButton.NoButton,
+                       Qt.KeyboardModifier.NoModifier)
+    QCoreApplication.sendEvent(menuButtons[0].menu(), move)
+    self.assertEqual(shown, [menuButtons[1]])
+    switcher.openMenu = None
+    QCoreApplication.sendEvent(menuButtons[0].menu(), move)
+    self.assertEqual(shown, [menuButtons[1]])
     bars = window.findChildren(QToolBar)
-    self.assertEqual(len(bars), 3)
+    self.assertEqual(len(bars), 4)
     self.assertTrue(all(bar.isVisible() for bar in bars))
     self.assertIs(window.searchInput.parent(), window.navigationToolbar)
     self.assertIs(window.page_spin.parent(), window.navigationToolbar)
@@ -510,6 +535,18 @@ class PdfViewerTests(unittest.TestCase):
     APP.processEvents()
     self.assertTrue(window.searchInput.isVisible())
     self.assertTrue(window.page_spin.isVisible())
+    entries = {action.text() for menu in window.menuBar().actions()
+               for action in (menu.menu().actions() if menu.menu() else [])}
+    for label in ('ページへ移動...', '注釈の色...', '領域キャプチャ...',
+                  'ページキャプチャ...', '検索'):
+      self.assertIn(label, entries)
+    viewEntries = window.menuBar().actions()[2].menu()
+    self.assertEqual(viewEntries.actions()[-1].text(), 'ツールバー')
+    commentMenu = window.menuBar().actions()[4].menu()
+    widthMenu = next(a.menu() for a in commentMenu.actions() if a.menu())
+    self.assertEqual(widthMenu.title(), '線幅')
+    window.lineWidthActions[2][1].trigger()
+    self.assertEqual(window.canvas.current_line_width, 3)
 
   def test_menu_shortcuts_are_unique(self):
     window = self.createWindow()
