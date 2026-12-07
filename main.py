@@ -35,7 +35,7 @@ class PDFApplication(QApplication):
 def main():
     app = PDFApplication(sys.argv)
     app.setApplicationName("Mac PDF Viewer")
-    app.setApplicationVersion("1.2.0")
+    app.setApplicationVersion("0.2.0")
     app.setOrganizationName("MacPDFViewer")
 
     # macOS風スタイル

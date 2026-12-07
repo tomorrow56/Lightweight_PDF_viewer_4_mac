@@ -969,7 +969,7 @@ class PDFViewerWindow(DocumentActions, QMainWindow):
         QMessageBox.about(
             self, "Mac PDF Viewer について",
             "<h2>Mac PDF Viewer</h2>"
-            "<p>バージョン 1.2.0</p>"
+            "<p>バージョン 0.2.0</p>"
             "<p>軽量・高機能なMac用PDFビュワー</p>"
             "<p>PDF-XChange Viewer風のコメント追加・ページキャプチャ機能を搭載</p>"
             "<hr>"

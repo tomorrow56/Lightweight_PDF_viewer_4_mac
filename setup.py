@@ -20,8 +20,8 @@ OPTIONS = {
         'CFBundleDisplayName': 'Mac PDF Viewer',
         'CFBundleGetInfoString': "軽量PDFビュワー",
         'CFBundleIdentifier': "com.macpdfviewer.app",
-        'CFBundleVersion': "1.2.0",
-        'CFBundleShortVersionString': "1.2.0",
+        'CFBundleVersion': "0.2.0",
+        'CFBundleShortVersionString': "0.2.0",
         'NSHumanReadableCopyright': u"Mac PDF Viewer",
         'CFBundleDocumentTypes': [
             {
