@@ -73,6 +73,7 @@ class PageCanvas(QWidget):
         self.selectedWords = []
         self.selectedText = ''
         self.searchRects = []
+        self.activeSearchRect = None
         self.annotationsBaked = False
         self.annotationSprites = []
 
@@ -82,6 +83,7 @@ class PageCanvas(QWidget):
     def set_pixmap(self, pixmap: QPixmap, page_num: int, zoom: float):
         self._selected_annot = None
         self._drawing = False
+        self._resize_handle = None
         self.selectedWords = []
         self.selectedText = ''
         self.pixmap = pixmap
@@ -98,6 +100,8 @@ class PageCanvas(QWidget):
     def set_tool(self, mode: str):
         self.tool_mode = mode
         self._selected_annot = None
+        self._resize_handle = None
+        self._drawing = False
         if mode == ToolMode.SELECT:
             self.setCursor(Qt.CursorShape.ArrowCursor)
         elif mode in (ToolMode.FREEHAND,):
@@ -129,7 +133,18 @@ class PageCanvas(QWidget):
                             rect.width() * self.zoom, rect.height() * self.zoom)
             if (self._drawing and self.tool_mode == ToolMode.SELECT
                     and self._selected_annot and identity == self._selected_annot.id):
-                target.translate(self._dragDelta)
+                if self._resize_handle is not None:
+                    old = self._resizeOriginal
+                    preview = self._resizePreview
+                    sx = preview.width() / old.width() if old.width() else 1
+                    sy = preview.height() / old.height() if old.height() else 1
+                    target = QRectF(
+                        (preview.x() + (rect.x() - old.x()) * sx) * self.zoom,
+                        (preview.y() + (rect.y() - old.y()) * sy) * self.zoom,
+                        rect.width() * sx * self.zoom,
+                        rect.height() * sy * self.zoom)
+                else:
+                    target.translate(self._dragDelta)
             painter.drawPixmap(target, pixmap, QRectF(pixmap.rect()))
         if not self.annotationsBaked:
             for annot in self.annotations:
@@ -157,6 +172,15 @@ class PageCanvas(QWidget):
                                     (rect[2] - rect[0]) * self.zoom,
                                     (rect[3] - rect[1]) * self.zoom),
                              QColor(255, 160, 0, 80))
+        if self.activeSearchRect in self.searchRects:
+            rect = self.activeSearchRect
+            target = QRectF(rect[0] * self.zoom, rect[1] * self.zoom,
+                            (rect[2] - rect[0]) * self.zoom,
+                            (rect[3] - rect[1]) * self.zoom)
+            painter.fillRect(target, QColor(255, 100, 0, 100))
+            painter.setPen(QPen(QColor('#d35400'), 2))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(target)
         for word in self.selectedWords:
             painter.fillRect(QRectF(word[0] * self.zoom,
                                     word[1] * self.zoom,
@@ -293,10 +317,10 @@ class PageCanvas(QWidget):
 
     def _draw_selection_handles(self, painter: QPainter, annot: Annotation):
         z = self.zoom
-        x = annot.x * z
-        y = annot.y * z
-        w = annot.width * z
-        h = annot.height * z
+        rect = (self._resizePreview if self._resize_handle is not None
+                else QRectF(annot.x, annot.y, annot.width, annot.height))
+        x, y = rect.x() * z, rect.y() * z
+        w, h = rect.width() * z, rect.height() * z
 
         pen = QPen(QColor(0, 122, 255), 1.5, Qt.PenStyle.DashLine)
         painter.setPen(pen)
@@ -370,6 +394,22 @@ class PageCanvas(QWidget):
 
     def mouseMoveEvent(self, event):
         pos = event.position()
+        if self.tool_mode == ToolMode.SELECT and self._resize_handle is not None:
+            self._resizePreview = self.resizeRect(pos)
+            self.update()
+            return
+        if self.tool_mode == ToolMode.SELECT and not self._drawing:
+            handle = self.resizeHandleAt(pos)
+            cursors = (Qt.CursorShape.SizeFDiagCursor,
+                       Qt.CursorShape.SizeVerCursor,
+                       Qt.CursorShape.SizeBDiagCursor,
+                       Qt.CursorShape.SizeHorCursor,
+                       Qt.CursorShape.SizeHorCursor,
+                       Qt.CursorShape.SizeBDiagCursor,
+                       Qt.CursorShape.SizeVerCursor,
+                       Qt.CursorShape.SizeFDiagCursor)
+            self.setCursor(cursors[handle] if handle is not None
+                           else Qt.CursorShape.ArrowCursor)
         if self.tool_mode == ToolMode.SELECT and self._selected_annot and self._drawing:
             # ドラッグ移動
             z = self.zoom
@@ -393,6 +433,27 @@ class PageCanvas(QWidget):
         self.interactionFinished.emit()
 
         if self.tool_mode == ToolMode.SELECT:
+            if self._resize_handle is not None:
+                item = self._selected_annot
+                old = self._resizeOriginal
+                rect = self.resizeRect(event.position())
+                sx = rect.width() / old.width() if old.width() else 1
+                sy = rect.height() / old.height() if old.height() else 1
+                for point in item.points:
+                    point['x'] = rect.x() + (point['x'] - old.x()) * sx
+                    point['y'] = rect.y() + (point['y'] - old.y()) * sy
+                for quad in item.quads:
+                    for point in quad:
+                        point[0] = rect.x() + (point[0] - old.x()) * sx
+                        point[1] = rect.y() + (point[1] - old.y()) * sy
+                item.x, item.y = rect.x(), rect.y()
+                item.width, item.height = rect.width(), rect.height()
+                self._resize_handle = None
+                self._drawing = False
+                if rect != old and self.annot_store:
+                    self.annot_store.update(item)
+                self.update()
+                return
             if self._selected_annot and self._drawing:
                 # 移動確定
                 item = self._selected_annot
@@ -467,7 +528,43 @@ class PageCanvas(QWidget):
         if annot:
             self._edit_annotation(annot)
 
+    def resizeHandleAt(self, pos):
+        item = self._selected_annot
+        if not item or item.type == AnnotationType.TEXT_NOTE.value:
+            return None
+        rect = QRectF(item.x * self.zoom, item.y * self.zoom,
+                      item.width * self.zoom, item.height * self.zoom)
+        for index, point in enumerate((
+                rect.topLeft(), QPointF(rect.center().x(), rect.top()),
+                rect.topRight(), QPointF(rect.left(), rect.center().y()),
+                QPointF(rect.right(), rect.center().y()), rect.bottomLeft(),
+                QPointF(rect.center().x(), rect.bottom()), rect.bottomRight())):
+            if QRectF(point.x() - 7, point.y() - 7, 14, 14).contains(pos):
+                return index
+        return None
+
+    def resizeRect(self, pos):
+        rect = QRectF(self._resizeOriginal)
+        point = pos / self.zoom
+        handle = self._resize_handle
+        if handle in (0, 3, 5):
+            rect.setLeft(min(point.x(), rect.right() - 4))
+        if handle in (2, 4, 7):
+            rect.setRight(max(point.x(), rect.left() + 4))
+        if handle in (0, 1, 2):
+            rect.setTop(min(point.y(), rect.bottom() - 4))
+        if handle in (5, 6, 7):
+            rect.setBottom(max(point.y(), rect.top() + 4))
+        return rect
+
     def _handle_select_press(self, pos: QPointF):
+        self._resize_handle = self.resizeHandleAt(pos)
+        if self._resize_handle is not None:
+            item = self._selected_annot
+            self._resizeOriginal = QRectF(item.x, item.y, item.width, item.height)
+            self._resizePreview = QRectF(self._resizeOriginal)
+            self._drawing = True
+            return
         annot = self._find_annotation_at(pos)
         if annot:
             self._selected_annot = annot

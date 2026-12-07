@@ -29,6 +29,14 @@ class PdfViewerTests(unittest.TestCase):
   def setUp(self):
     self.temporary = tempfile.TemporaryDirectory()
     self.addCleanup(self.temporary.cleanup)
+    from PyQt6.QtCore import QSettings
+    settingsPath = os.path.join(self.temporary.name, 'preferences.ini')
+    settingsPatch = patch(
+      'pdfviewer.ui.viewer_window.QSettings',
+      side_effect=lambda *args: QSettings(
+        settingsPath, QSettings.Format.IniFormat))
+    settingsPatch.start()
+    self.addCleanup(settingsPatch.stop)
     self.source = os.path.join(self.temporary.name, '原本.pdf')
     self.output = os.path.join(self.temporary.name, '注釈.pdf')
     with fitz.open() as doc:
@@ -155,6 +163,148 @@ class PdfViewerTests(unittest.TestCase):
       window.close()
     self.addCleanup(cleanup)
     return window
+
+  def test_search_arrows_center_and_mark_current_result(self):
+    window = self.createWindow()
+    window.show()
+    window.zoom_level = 2
+    window._render_page()
+    APP.processEvents()
+    from PyQt6.QtCore import QCoreApplication, QEvent
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    window.searchResults = [(0, (40, 50, 120, 65)),
+                            (0, (40, 420, 120, 435)),
+                            (1, (50, 60, 100, 75))]
+    window.searchIndex = -1
+    window.stepSearch(1)
+    APP.processEvents()
+    self.assertEqual(window.canvas.activeSearchRect,
+                     window.searchResults[0][1])
+    first = window.scroll_area.verticalScrollBar().value()
+    from PyQt6.QtWidgets import QToolButton
+    nextButton = next(button for button in
+                      window.navigationToolbar.findChildren(QToolButton)
+                      if button.defaultAction() is not None and
+                      button.defaultAction().toolTip() == '次の結果')
+    QTest.mouseClick(nextButton, Qt.MouseButton.LeftButton)
+    APP.processEvents()
+    self.assertEqual(window.searchIndex, 1)
+    self.assertGreater(window.scroll_area.verticalScrollBar().value(), first)
+    self.assertEqual(window.canvas.activeSearchRect,
+                     window.searchResults[1][1])
+    window.stepSearch(1)
+    APP.processEvents()
+    self.assertEqual(window.current_page, 1)
+    self.assertEqual(window.canvas.activeSearchRect,
+                     window.searchResults[2][1])
+    previousButton = next(button for button in
+                          window.navigationToolbar.findChildren(QToolButton)
+                          if button.defaultAction() is not None and
+                          button.defaultAction().toolTip() == '前の結果')
+    QTest.mouseClick(previousButton, Qt.MouseButton.LeftButton)
+    APP.processEvents()
+    self.assertEqual(window.current_page, 0)
+    self.assertEqual(window.searchIndex, 1)
+
+  def test_recent_files_limit_order_restore_and_open(self):
+    import shutil
+    window = self.createWindow()
+    paths = []
+    for index in range(11):
+      path = os.path.join(self.temporary.name, f'document-{index}.pdf')
+      shutil.copyfile(self.source, path)
+      window.open_pdf(path)
+      paths.append(os.path.realpath(path))
+    self.assertEqual(window.recentFiles, list(reversed(paths))[:10])
+    window.open_pdf(paths[4])
+    self.assertEqual(window.recentFiles[0], paths[4])
+    self.assertEqual(len(window.recentFiles), 10)
+    restored = PDFViewerWindow()
+    self.addCleanup(restored.close)
+    self.assertEqual(restored.recentFiles, window.recentFiles)
+    action = restored.recentFilesMenu.actions()[1]
+    target = action.data()
+    action.trigger()
+    self.assertEqual(os.path.realpath(restored.doc.file_path), target)
+    self.assertEqual(restored.recentFiles[0], target)
+    before = list(restored.recentFiles)
+    with patch.object(QMessageBox, 'critical'):
+      restored.open_pdf(os.path.join(self.temporary.name, 'missing.pdf'))
+    self.assertEqual(restored.recentFiles, before)
+
+  def test_document_search_menu_shares_working_actions(self):
+    from PyQt6.QtCore import QCoreApplication, QEvent
+    window = self.createWindow()
+    window.show()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    document = next(action.menu() for action in window.menuBar().actions()
+                    if action.text() == 'ドキュメント')
+    search = next(action.menu() for action in document.actions()
+                  if action.text() == '検索')
+    window.activateWindow()
+    APP.processEvents()
+    search.actions()[0].trigger()
+    self.assertTrue(window.searchInput.hasFocus())
+    for title, expected in (('次の結果', 1), ('前の結果', 0)):
+      window.searchResults = [(0, (40, 50, 120, 65)),
+                              (0, (40, 420, 120, 435))]
+      window.searchIndex = 0 if expected == 1 else 1
+      action = next(action for action in search.actions()
+                    if action.text() == title)
+      self.assertIn(action, window.navigationToolbar.actions())
+      action.trigger()
+      self.assertEqual(window.searchIndex, expected)
+
+  def test_preferences_round_trip(self):
+    from PyQt6.QtGui import QColor
+    window = self.createWindow()
+    window.fileToolbar.hide()
+    window.annotationToolbar.hide()
+    window.thumbnailAction.trigger()
+    window.commentPanelAction.trigger()
+    window.color_btn.set_color(QColor('#123456'))
+    window.line_width_combo.setCurrentText('6')
+    window.savePreferences()
+    restored = self.createWindow()
+    self.assertTrue(restored.fileToolbar.isHidden())
+    self.assertTrue(restored.annotationToolbar.isHidden())
+    self.assertFalse(restored.navigationToolbar.isHidden())
+    self.assertFalse(restored.thumbnailAction.isChecked())
+    self.assertTrue(restored.thumbnail_panel.isHidden())
+    self.assertFalse(restored.commentPanelAction.isChecked())
+    self.assertEqual(restored.canvas.current_color.name(), '#123456')
+    self.assertEqual(restored.canvas.current_line_width, 6)
+    restored.fileToolbar.show()
+    restored.savePreferences()
+    window.restorePreferences()
+    self.assertFalse(window.fileToolbar.isHidden())
+
+  def test_resize_annotation_handles_and_undo(self):
+    window = self.createWindow()
+    item = Annotation(type='text_box', page=0, x=50, y=80,
+                      width=100, height=50, text='resize')
+    window.annot_store.add(item)
+    canvas = window.canvas
+    canvas.set_tool(ToolMode.SELECT)
+    canvas._selected_annot = item
+    z = canvas.zoom
+    from PyQt6.QtCore import QPoint
+    start = QPoint(round(150 * z), round(130 * z))
+    end = QPoint(round(190 * z), round(160 * z))
+    QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=start)
+    self.assertEqual(canvas._resize_handle, 7)
+    QTest.mouseMove(canvas, end)
+    self.assertEqual(item.width, 100)
+    QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=end)
+    resized = window.annot_store.get_all()[0]
+    self.assertAlmostEqual(resized.width, 140, delta=1 / z)
+    self.assertAlmostEqual(resized.height, 80, delta=1 / z)
+    window.annot_store.undo()
+    original = window.annot_store.get_all()[0]
+    self.assertEqual((original.width, original.height), (100, 50))
+    window.annot_store.redo()
+    self.assertAlmostEqual(window.annot_store.get_all()[0].width,
+                           140, delta=1 / z)
 
   def test_annotation_edit_reuses_page_raster(self):
     import time

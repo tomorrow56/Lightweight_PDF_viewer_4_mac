@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import (
     QSizePolicy, QToolButton, QButtonGroup, QPushButton,
     QColorDialog, QInputDialog, QApplication
 )
-from PyQt6.QtCore import Qt, QSize, QTimer, pyqtSignal
+from PyQt6.QtCore import Qt, QSize, QTimer, pyqtSignal, QSettings
 from PyQt6.QtGui import (
     QAction, QKeySequence, QIcon, QColor, QPixmap,
     QPainter, QFont, QActionGroup
@@ -90,6 +90,77 @@ class PDFViewerWindow(DocumentActions, QMainWindow):
         self.setupDocumentActions()
         from pdfviewer.ui.window_chrome import arrangeChrome
         arrangeChrome(self)
+        self.restorePreferences()
+
+    def restorePreferences(self):
+        self.preferences = QSettings('MacPDFViewer', 'Mac PDF Viewer')
+        settings = self.preferences
+        self.recentFiles = list(dict.fromkeys(
+            settings.value('files/recent', [], type=list)))[:10]
+        self.refreshRecentFiles()
+        geometry = settings.value('window/geometry')
+        if geometry is not None:
+            self.restoreGeometry(geometry)
+        sizes = settings.value('window/splitter')
+        if sizes is not None:
+            self.splitter.restoreState(sizes)
+        for widget in (self.fileToolbar, self.navigationToolbar,
+                       self.annotationToolbar):
+            visible = settings.value('visibility/' + widget.objectName(),
+                                     True, type=bool)
+            widget.setVisible(visible)
+        for key, widget, action in (
+                ('thumbnails', self.thumbnail_panel, self.thumbnailAction),
+                ('comments', self.annot_panel, self.commentPanelAction)):
+            visible = settings.value('visibility/' + key, True, type=bool)
+            widget.setVisible(visible)
+            action.setChecked(visible)
+        color = QColor(settings.value('annotation/color', '#ffd700'))
+        if color.isValid():
+            self.color_btn.set_color(color)
+            self.canvas.current_color = color
+        width = settings.value('annotation/lineWidth', '2', type=str)
+        if width in ('1', '2', '3', '4', '6', '8'):
+            self.line_width_combo.setCurrentText(width)
+
+    def refreshRecentFiles(self):
+        self.recentFilesMenu.clear()
+        if not self.recentFiles:
+            action = self.recentFilesMenu.addAction('履歴はありません')
+            action.setEnabled(False)
+        for index, path in enumerate(self.recentFiles, 1):
+            action = self.recentFilesMenu.addAction(
+                f'{index}. {os.path.basename(path).replace("&", "&&")}')
+            action.setToolTip(path)
+            action.setData(path)
+            action.triggered.connect(
+                lambda checked=False, value=path: self.open_pdf(value))
+
+    def rememberRecentFile(self, path):
+        path = os.path.realpath(os.path.abspath(os.fspath(path)))
+        self.recentFiles = [path] + [
+            entry for entry in self.recentFiles if entry != path]
+        self.recentFiles = self.recentFiles[:10]
+        self.preferences.setValue('files/recent', self.recentFiles)
+        self.preferences.sync()
+        self.refreshRecentFiles()
+
+    def savePreferences(self):
+        settings = self.preferences
+        settings.setValue('window/geometry', self.saveGeometry())
+        settings.setValue('window/splitter', self.splitter.saveState())
+        for widget in (self.fileToolbar, self.navigationToolbar,
+                       self.annotationToolbar):
+            settings.setValue('visibility/' + widget.objectName(),
+                              not widget.isHidden())
+        settings.setValue('visibility/thumbnails',
+                          self.thumbnailAction.isChecked())
+        settings.setValue('visibility/comments',
+                          self.commentPanelAction.isChecked())
+        settings.setValue('annotation/color', self.color_btn.color.name())
+        settings.setValue('annotation/lineWidth',
+                          self.line_width_combo.currentText())
+        settings.sync()
 
     # ─── UI構築 ──────────────────────────────────────────────────────
 
@@ -266,6 +337,7 @@ class PDFViewerWindow(DocumentActions, QMainWindow):
         view_menu.addSeparator()
 
         thumb_action = QAction("サムネイルパネル", self)
+        self.thumbnailAction = thumb_action
         thumb_action.setCheckable(True)
         thumb_action.setChecked(True)
         thumb_action.triggered.connect(
@@ -274,6 +346,7 @@ class PDFViewerWindow(DocumentActions, QMainWindow):
         view_menu.addAction(thumb_action)
 
         annot_panel_action = QAction("コメントパネル", self)
+        self.commentPanelAction = annot_panel_action
         annot_panel_action.setCheckable(True)
         annot_panel_action.setChecked(True)
         annot_panel_action.triggered.connect(
@@ -617,6 +690,7 @@ class PDFViewerWindow(DocumentActions, QMainWindow):
         filename = os.path.basename(path)
         self.documentChanged()
         self.zoom_combo.setCurrentText('100%')
+        self.rememberRecentFile(path)
 
     def close_pdf(self):
         if not self.confirmUnsaved():
@@ -660,6 +734,11 @@ class PDFViewerWindow(DocumentActions, QMainWindow):
         self.canvas.words = self.doc.getCharacters(self.current_page)
         self.canvas.searchRects = [r for p, r in self.searchResults
                                    if p == self.current_page]
+        self.canvas.activeSearchRect = None
+        if 0 <= self.searchIndex < len(self.searchResults):
+            page, rect = self.searchResults[self.searchIndex]
+            if page == self.current_page:
+                self.canvas.activeSearchRect = rect
         annotations = self.annot_store.get_page_annotations(self.current_page)
         self.canvas.set_annotations(annotations)
         self.canvas.annot_store = self.annot_store
@@ -928,6 +1007,7 @@ class PDFViewerWindow(DocumentActions, QMainWindow):
         if not self.confirmUnsaved():
             event.ignore()
             return
+        self.savePreferences()
         self.recoveryTimer.stop()
         self.doc.close()
         event.accept()

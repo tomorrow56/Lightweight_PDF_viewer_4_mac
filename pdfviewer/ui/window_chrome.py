@@ -154,7 +154,7 @@ def arrangeChrome(window):
         menu.addAction(actions[entry])
     return menu
 
-  addMenu('ファイル', ['開く...', None, '注釈を保存', 'PDFを別名で保存...',
+  fileMenu = addMenu('ファイル', ['開く...', None, '注釈を保存', 'PDFを別名で保存...',
                     '注釈をエクスポート...', None, '印刷...', None,
                     '閉じる', '終了'])
   addMenu('編集', ['取り消す', 'やり直す', None, '選択文字をコピー', None, '検索'])
@@ -164,6 +164,14 @@ def arrangeChrome(window):
   documentMenu = addMenu(
     'ドキュメント',
     ['最初のページ', '前のページ', '次のページ', '最後のページ'])
+  window.recentFilesMenu = fileMenu.addMenu('最近開いたファイル')
+  fileMenu.insertMenu(fileMenu.actions()[1], window.recentFilesMenu)
+  documentMenu.addSeparator()
+  searchMenu = documentMenu.addMenu('検索')
+  searchMenu.addAction(actions['検索'])
+  searchMenu.addSeparator()
+  for key in ('前の結果', '次の結果'):
+    searchMenu.addAction(searchActions[key])
   commentMenu = addMenu(
     'コメント', ['テキスト注釈', 'ハイライト', '下線', None, '手書き',
                '矩形', '矢印', 'テキストボックス', 'スタンプ'])

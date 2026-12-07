@@ -91,9 +91,13 @@ class DocumentActions:
     self.searchInput.setMaximumWidth(320)
     self.searchInput.returnPressed.connect(self.searchDocument)
     self.searchBar.addWidget(self.searchInput)
-    self.searchBar.addAction('検索', self.searchDocument)
-    self.searchBar.addAction('前の結果', lambda: self.stepSearch(-1))
-    self.searchBar.addAction('次の結果', lambda: self.stepSearch(1))
+    for title, callback in (
+        ('検索', self.searchDocument),
+        ('前の結果', lambda: self.stepSearch(-1)),
+        ('次の結果', lambda: self.stepSearch(1))):
+      action = QAction(title, self)
+      action.triggered.connect(callback)
+      self.searchBar.addAction(action)
     self.searchCount = QLabel('0件')
     self.searchBar.addWidget(self.searchCount)
     self.searchBar.addSeparator()
@@ -333,6 +337,7 @@ class DocumentActions:
       QMessageBox.warning(self, '移行失敗', str(error))
 
   def focusSearch(self):
+    self.searchBar.show()
     self.searchInput.setFocus()
     self.searchInput.selectAll()
 
@@ -362,15 +367,31 @@ class DocumentActions:
       page, rect = self.searchResults[self.searchIndex]
       self.go_to_page(page)
       self.canvas.searchRects = [r for p, r in self.searchResults if p == page]
-      scale = self.canvas.zoom
-      self.scroll_area.ensureVisible(
-        round((rect[0] + rect[2]) * scale / 2),
-        round((rect[1] + rect[3]) * scale / 2), 80, 80)
+      self.canvas.activeSearchRect = rect
+      self.centerSearchResult()
+      QTimer.singleShot(0, self.centerSearchResult)
     else:
       self.canvas.searchRects = []
+      self.canvas.activeSearchRect = None
     self.searchCount.setText(
       f'{self.searchIndex + 1} / {len(self.searchResults)}件')
     self.canvas.update()
+
+  def centerSearchResult(self):
+    if not self.searchResults or self.searchIndex < 0:
+      return
+    page, rect = self.searchResults[self.searchIndex]
+    if page != self.current_page:
+      return
+    from PyQt6.QtCore import QPoint
+    scale = self.canvas.zoom
+    point = self.canvas.mapTo(self.canvas_container, QPoint(
+      round((rect[0] + rect[2]) * scale / 2),
+      round((rect[1] + rect[3]) * scale / 2)))
+    for bar, value in (
+        (self.scroll_area.horizontalScrollBar(), point.x()),
+        (self.scroll_area.verticalScrollBar(), point.y())):
+      bar.setValue(value - bar.pageStep() // 2)
 
   def copyText(self):
     focused = QApplication.focusWidget()
